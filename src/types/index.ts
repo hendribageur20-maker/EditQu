@@ -2,7 +2,7 @@ export type VideoFilterId = 'normal' | 'vivid' | 'warm' | 'noir' | 'cinema' | 'f
 
 export type AspectRatioId = '16:9' | '9:16' | '1:1' | '4:5';
 
-export type EditorTab = 'timeline' | 'media' | 'teks' | 'filter';
+export type EditorTab = 'proxy' | 'timeline' | 'media' | 'teks' | 'filter';
 
 export interface MediaAsset {
   id: string;
@@ -66,4 +66,44 @@ export interface EngineStatus {
   isNativeAndroid: boolean;
   engineLabel: string;
   hardwareAccelerated: boolean;
+}
+
+export interface StorageCheckResult {
+  availableBytes: number;
+  availableMb: number;
+  totalBytes: number;
+  sufficientForEditing: boolean;
+  cachePath: string;
+  exportPath: string;
+}
+
+export interface ProxyPrepareResult {
+  originalUri: string;
+  displayName: string;
+  proxyFilePath: string;
+  proxyPlayableUrl: string;
+  audioFilePath: string | null;
+  audioPlayableUrl: string | null;
+  hasAudio: boolean;
+  durationMs: number;
+  width: number;
+  height: number;
+  proxyWidth: number;
+  proxyHeight: number;
+  proxySizeBytes: number;
+}
+
+export interface OriginalSegmentExportResult {
+  outputUri: string;
+  outputPath: string;
+  playableUrl?: string;
+  fileName: string;
+  sizeBytes: number;
+  durationMs: number;
+  modeUsed: string;
+}
+
+export interface CleanupProxiesResult {
+  deletedCount: number;
+  freedBytes: number;
 }

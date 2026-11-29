@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Film, ImagePlus, SlidersHorizontal, Type } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { EditorTab } from '../../types';
 
 interface TopBarProps {
@@ -9,11 +9,12 @@ interface TopBarProps {
   hasClips: boolean;
 }
 
-const TABS: Array<{ id: EditorTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'timeline', label: 'Timeline', icon: Film },
-  { id: 'media', label: 'Media', icon: ImagePlus },
-  { id: 'teks', label: 'Teks', icon: Type },
-  { id: 'filter', label: 'Filter', icon: SlidersHorizontal },
+const TABS: Array<{ id: EditorTab; label: string }> = [
+  { id: 'proxy', label: 'Potong Asli' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'media', label: 'Media' },
+  { id: 'teks', label: 'Teks' },
+  { id: 'filter', label: 'Filter' },
 ];
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -59,7 +60,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="min-h-[40px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs sm:text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:cursor-not-allowed"
         >
           <Download className="w-4 h-4 shrink-0" />
-          <span>Ekspor Video</span>
+          <span>Ekspor Timeline</span>
         </button>
       </div>
     </header>

@@ -1,10 +1,22 @@
 package com.baksoqu.pos
 
+import android.app.Activity
+import android.content.ContentValues
+import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.activity.result.ActivityResult
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
@@ -21,20 +33,85 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
 @CapacitorPlugin(name = "VideoEditor")
 class VideoEditorPlugin : Plugin() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val bgExecutor = Executors.newSingleThreadExecutor()
     private var activeTransformer: Transformer? = null
     private var progressRunnable: Runnable? = null
+
+    private fun getProxyCacheDir(): File {
+        val dir = File(context.cacheDir, "videoqu_proxies")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun getExportsDir(): File {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        val dir = File(base, "VideoQu_Exports")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun parseSourceUri(uriOrPath: String): Uri {
+        return if (uriOrPath.startsWith("content://") || uriOrPath.startsWith("file://")) {
+            Uri.parse(uriOrPath)
+        } else {
+            Uri.fromFile(File(uriOrPath))
+        }
+    }
+
+    private fun setExtractorDataSource(extractor: MediaExtractor, uriOrPath: String) {
+        val uri = parseSourceUri(uriOrPath)
+        if (uri.scheme == "content") {
+            extractor.setDataSource(context, uri, null)
+        } else if (uri.scheme == "file" && uri.path != null) {
+            extractor.setDataSource(uri.path!!)
+        } else {
+            extractor.setDataSource(uriOrPath)
+        }
+    }
+
+    private fun setRetrieverDataSource(retriever: MediaMetadataRetriever, uriOrPath: String) {
+        val uri = parseSourceUri(uriOrPath)
+        if (uri.scheme == "content") {
+            retriever.setDataSource(context, uri)
+        } else if (uri.scheme == "file" && uri.path != null) {
+            retriever.setDataSource(uri.path!!)
+        } else {
+            retriever.setDataSource(uriOrPath)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        if (uri.scheme == "content") {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) return name
+                        }
+                    }
+                }
+        }
+        return uri.lastPathSegment ?: "video_${System.currentTimeMillis()}.mp4"
+    }
 
     @PluginMethod
     fun getEngineInfo(call: PluginCall) {
@@ -48,40 +125,737 @@ class VideoEditorPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun probeVideo(call: PluginCall) {
-        val uriString = call.getString("uri")
-        if (uriString.isNullOrBlank()) {
-            call.reject("URI video tidak boleh kosong.")
-            return
-        }
-
-        val retriever = MediaMetadataRetriever()
+    fun checkAvailableStorage(call: PluginCall) {
         try {
-            val uri = Uri.parse(uriString)
-            if (uri.scheme == "content" || uri.scheme == "file") {
-                retriever.setDataSource(context, uri)
-            } else {
-                retriever.setDataSource(uriString)
-            }
+            val cacheDir = context.cacheDir
+            val exportDir = getExportsDir()
+            val statCache = StatFs(cacheDir.absolutePath)
+            val statExport = StatFs(exportDir.absolutePath)
 
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
-            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
-            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val availableCacheBytes = statCache.availableBlocksLong * statCache.blockSizeLong
+            val availableExportBytes = statExport.availableBlocksLong * statExport.blockSizeLong
+            val effectiveAvailable = minOf(availableCacheBytes, availableExportBytes)
+            val totalBytes = statExport.totalBlocksLong * statExport.blockSizeLong
+            val availableMb = effectiveAvailable / (1024.0 * 1024.0)
 
             val result = JSObject().apply {
-                put("durationMs", durationMs)
-                put("width", width)
-                put("height", height)
-                put("rotation", rotation)
+                put("availableBytes", effectiveAvailable)
+                put("availableMb", Math.round(availableMb * 10.0) / 10.0)
+                put("totalBytes", totalBytes)
+                put("sufficientForEditing", effectiveAvailable >= 150L * 1024L * 1024L)
+                put("cachePath", cacheDir.absolutePath)
+                put("exportPath", exportDir.absolutePath)
             }
             call.resolve(result)
         } catch (e: Exception) {
-            call.reject("Gagal membaca metadata video: ${e.message}", e)
+            call.reject("Gagal mengecek sisa ruang penyimpanan: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun pickVideo(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(call, intent, "onVideoPicked")
+    }
+
+    @ActivityCallback
+    private fun onVideoPicked(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
+            call.reject("Pemilihan video dibatalkan oleh pengguna.")
+            return
+        }
+
+        val uri = result.data!!.data!!
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+            // Sebagian provider dokumen tidak mendukung persistable permission, abaikan dengan aman.
+        }
+
+        val response = JSObject().apply {
+            put("uri", uri.toString())
+            put("displayName", queryDisplayName(uri))
+        }
+        call.resolve(response)
+    }
+
+    @PluginMethod
+    fun probeVideo(call: PluginCall) {
+        val uriString = call.getString("uri") ?: call.getString("uriOrPath")
+        if (uriString.isNullOrBlank()) {
+            call.reject("URI atau path video tidak boleh kosong.")
+            return
+        }
+
+        bgExecutor.execute {
+            val retriever = MediaMetadataRetriever()
+            try {
+                setRetrieverDataSource(retriever, uriString)
+                val durationMs =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                val width =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 1280
+                val height =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 720
+                val rotation =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                        ?.toIntOrNull() ?: 0
+                val hasAudioMeta =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+
+                val result = JSObject().apply {
+                    put("durationMs", durationMs)
+                    put("width", width)
+                    put("height", height)
+                    put("rotation", rotation)
+                    put("hasAudio", hasAudioMeta)
+                }
+                call.resolve(result)
+            } catch (e: Exception) {
+                call.reject("Gagal membaca metadata video asli: ${e.message}", e)
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun prepareProxyAndAudio(call: PluginCall) {
+        val uriOrPath = call.getString("uriOrPath")
+        if (uriOrPath.isNullOrBlank()) {
+            call.reject("Parameter uriOrPath wajib diisi.")
+            return
+        }
+
+        bgExecutor.execute {
+            val retriever = MediaMetadataRetriever()
+            val extractor = MediaExtractor()
+            try {
+                notifyProgress("proxyProgress", 5, "Membaca metadata video asli...")
+                setRetrieverDataSource(retriever, uriOrPath)
+
+                val durationMs =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                val rawWidth =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull() ?: 1280
+                val rawHeight =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull() ?: 720
+                val rotation =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                        ?.toIntOrNull() ?: 0
+
+                val effectiveWidth = if (rotation == 90 || rotation == 270) rawHeight else rawWidth
+                val effectiveHeight = if (rotation == 90 || rotation == 270) rawWidth else rawHeight
+
+                setExtractorDataSource(extractor, uriOrPath)
+                var hasAudioTrack = false
+                var audioTrackIndex = -1
+                var audioMime = ""
+
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                    if (mime.startsWith("audio/")) {
+                        hasAudioTrack = true
+                        audioTrackIndex = i
+                        audioMime = mime
+                        break
+                    }
+                }
+
+                if (!hasAudioTrack) {
+                    hasAudioTrack =
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+                }
+
+                val cacheDir = getProxyCacheDir()
+                val timestamp = System.currentTimeMillis()
+                val proxyFile = File(cacheDir, "proxy_$timestamp.mp4")
+                var audioFilePath: String? = null
+
+                // Langkah 1: Ekstrak audio ringan bila video memiliki audio track
+                if (hasAudioTrack) {
+                    notifyProgress("proxyProgress", 18, "Mengekstrak audio track ringan...")
+                    val candidateAudio = File(cacheDir, "audio_$timestamp.m4a")
+                    val extractedDirect = if (audioTrackIndex >= 0 && audioMime == "audio/mp4a-latm") {
+                        extractAudioTrackFast(uriOrPath, audioTrackIndex, candidateAudio)
+                    } else {
+                        false
+                    }
+                    if (extractedDirect && candidateAudio.exists() && candidateAudio.length() > 0L) {
+                        audioFilePath = candidateAudio.absolutePath
+                    }
+                }
+
+                // Hitung resolusi proxy 480p dengan menjaga rasio asli (kelipatan 2)
+                val (proxyW, proxyH) = computeProxyDimensions(effectiveWidth, effectiveHeight)
+                val sourceUri = parseSourceUri(uriOrPath)
+
+                // Langkah 2: Render file proxy 480p di main looper via Media3 Transformer
+                mainHandler.post {
+                    if (hasAudioTrack && audioFilePath == null) {
+                        // Fallback transcode audio ke AAC m4a via Media3 jika format asli bukan AAC
+                        val fallbackAudioFile = File(cacheDir, "audio_${timestamp}_transcoded.m4a")
+                        transcodeAudioWithMedia3(sourceUri, fallbackAudioFile) { savedAudioPath ->
+                            audioFilePath = savedAudioPath
+                            createProxyVideoWithMedia3(
+                                call = call,
+                                originalUri = uriOrPath,
+                                sourceUri = sourceUri,
+                                proxyFile = proxyFile,
+                                proxyW = proxyW,
+                                proxyH = proxyH,
+                                originalWidth = effectiveWidth,
+                                originalHeight = effectiveHeight,
+                                durationMs = durationMs,
+                                hasAudio = hasAudioTrack,
+                                audioFilePath = audioFilePath
+                            )
+                        }
+                    } else {
+                        createProxyVideoWithMedia3(
+                            call = call,
+                            originalUri = uriOrPath,
+                            sourceUri = sourceUri,
+                            proxyFile = proxyFile,
+                            proxyW = proxyW,
+                            proxyH = proxyH,
+                            originalWidth = effectiveWidth,
+                            originalHeight = effectiveHeight,
+                            durationMs = durationMs,
+                            hasAudio = hasAudioTrack,
+                            audioFilePath = audioFilePath
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                call.reject(
+                    "Gagal menyiapkan proxy & audio dari video asli ($uriOrPath): ${e.message}",
+                    e
+                )
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+                try {
+                    extractor.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun extractAudioTrackFast(
+        uriOrPath: String,
+        audioTrackIndex: Int,
+        outputAudioFile: File
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            setExtractorDataSource(extractor, uriOrPath)
+            val audioFormat = extractor.getTrackFormat(audioTrackIndex)
+            extractor.selectTrack(audioTrackIndex)
+
+            if (outputAudioFile.exists()) outputAudioFile.delete()
+            muxer = MediaMuxer(outputAudioFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val buffer = ByteBuffer.allocate(256 * 1024)
+            val bufferInfo = MediaCodec.BufferInfo()
+            while (true) {
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = extractor.sampleTime
+                bufferInfo.flags = extractor.sampleFlags
+                muxer.writeSampleData(muxTrack, buffer, bufferInfo)
+                extractor.advance()
+            }
+            muxer.stop()
+            true
+        } catch (_: Exception) {
+            if (outputAudioFile.exists()) outputAudioFile.delete()
+            false
         } finally {
             try {
-                retriever.release()
+                muxer?.release()
             } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun transcodeAudioWithMedia3(
+        sourceUri: Uri,
+        outputAudioFile: File,
+        onFinished: (String?) -> Unit
+    ) {
+        try {
+            if (outputAudioFile.exists()) outputAudioFile.delete()
+            val mediaItem = MediaItem.Builder().setUri(sourceUri).build()
+            val editedAudio = EditedMediaItem.Builder(mediaItem)
+                .setRemoveVideo(true)
+                .build()
+
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        onFinished(outputAudioFile.absolutePath)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        if (outputAudioFile.exists()) outputAudioFile.delete()
+                        onFinished(null)
+                    }
+                })
+                .build()
+
+            transformer.start(editedAudio, outputAudioFile.absolutePath)
+        } catch (_: Exception) {
+            onFinished(null)
+        }
+    }
+
+    private fun createProxyVideoWithMedia3(
+        call: PluginCall,
+        originalUri: String,
+        sourceUri: Uri,
+        proxyFile: File,
+        proxyW: Int,
+        proxyH: Int,
+        originalWidth: Int,
+        originalHeight: Int,
+        durationMs: Long,
+        hasAudio: Boolean,
+        audioFilePath: String?
+    ) {
+        try {
+            if (proxyFile.exists()) proxyFile.delete()
+            notifyProgress("proxyProgress", 30, "Merender video proxy 480p...")
+
+            val mediaItem = MediaItem.Builder().setUri(sourceUri).build()
+            val scaleEffect = Presentation.createForWidthAndHeight(
+                proxyW,
+                proxyH,
+                Presentation.LAYOUT_SCALE_TO_FIT
+            )
+
+            val editedItem = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), listOf(scaleEffect)))
+                .build()
+
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        stopProgressPolling()
+                        notifyProgress("proxyProgress", 100, "Proxy siap diputar")
+                        val result = JSObject().apply {
+                            put("originalUri", originalUri)
+                            put("proxyFilePath", proxyFile.absolutePath)
+                            put("audioFilePath", audioFilePath)
+                            put("hasAudio", hasAudio)
+                            put("durationMs", if (durationMs > 0) durationMs else exportResult.durationMs)
+                            put("width", originalWidth)
+                            put("height", originalHeight)
+                            put("proxyWidth", proxyW)
+                            put("proxyHeight", proxyH)
+                            put("proxySizeBytes", proxyFile.length())
+                        }
+                        call.resolve(result)
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        stopProgressPolling()
+                        if (proxyFile.exists()) proxyFile.delete()
+                        call.reject(
+                            "Gagal membuat video proxy 480p: ${exportException.message}",
+                            exportException
+                        )
+                    }
+                })
+                .build()
+
+            activeTransformer = transformer
+            transformer.start(editedItem, proxyFile.absolutePath)
+            startProgressPolling(transformer, "proxyProgress", "Merender video proxy 480p...")
+        } catch (e: Exception) {
+            stopProgressPolling()
+            call.reject("Gagal memulai proses proxy: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun exportSegmentFromOriginal(call: PluginCall) {
+        val originalUri = call.getString("originalUri")
+        if (originalUri.isNullOrBlank()) {
+            call.reject("originalUri wajib diisi untuk ekspor dari video asli.")
+            return
+        }
+
+        val startMs = (call.getDouble("startMs")?.toLong() ?: 0L).coerceAtLeast(0L)
+        val endMs = call.getDouble("endMs")?.toLong() ?: 0L
+        val aspectRatio = call.getString("aspectRatio") ?: "16:9"
+        val fastCopy = call.getBoolean("fastCopy") ?: false
+
+        if (endMs <= startMs) {
+            call.reject("Waktu akhir potong (endMs=$endMs) harus lebih besar dari waktu awal (startMs=$startMs).")
+            return
+        }
+
+        val exportsDir = getExportsDir()
+        val fileName = "VideoQu_Cut_${System.currentTimeMillis()}.mp4"
+        val outputFile = File(exportsDir, fileName)
+
+        if (fastCopy) {
+            bgExecutor.execute {
+                notifyProgress("exportProgress", 15, "Memotong cepat tanpa re-encode...")
+                val fastSuccess = fastCopySegmentWithMuxer(originalUri, startMs, endMs, outputFile)
+                if (fastSuccess && outputFile.exists() && outputFile.length() > 0L) {
+                    notifyProgress("exportProgress", 95, "Menyimpan hasil ke galeri...")
+                    val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                    notifyProgress("exportProgress", 100, "Ekspor selesai")
+                    val result = JSObject().apply {
+                        put("outputUri", publicUri ?: Uri.fromFile(outputFile).toString())
+                        put("outputPath", outputFile.absolutePath)
+                        put("fileName", fileName)
+                        put("sizeBytes", outputFile.length())
+                        put("durationMs", endMs - startMs)
+                        put("modeUsed", "fast-copy")
+                    }
+                    call.resolve(result)
+                } else {
+                    // Fallback aman ke Media3 re-encode bila container/codec tidak cocok fast-copy
+                    mainHandler.post {
+                        reencodeSegmentWithMedia3(
+                            call = call,
+                            originalUri = originalUri,
+                            startMs = startMs,
+                            endMs = endMs,
+                            aspectRatio = aspectRatio,
+                            outputFile = outputFile,
+                            fileName = fileName,
+                            modeLabel = "reencode-fallback"
+                        )
+                    }
+                }
+            }
+        } else {
+            mainHandler.post {
+                reencodeSegmentWithMedia3(
+                    call = call,
+                    originalUri = originalUri,
+                    startMs = startMs,
+                    endMs = endMs,
+                    aspectRatio = aspectRatio,
+                    outputFile = outputFile,
+                    fileName = fileName,
+                    modeLabel = "reencode-$aspectRatio"
+                )
+            }
+        }
+    }
+
+    private fun fastCopySegmentWithMuxer(
+        originalUri: String,
+        startMs: Long,
+        endMs: Long,
+        outputFile: File
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            setExtractorDataSource(extractor, originalUri)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) return false
+
+            if (outputFile.exists()) outputFile.delete()
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            val trackIndexMap = HashMap<Int, Int>()
+            var videoTrackOrig = -1
+
+            for (i in 0 until trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                val supported = mime == "video/avc" ||
+                    mime == "video/hevc" ||
+                    mime == "audio/mp4a-latm"
+                if (supported) {
+                    val dstTrack = muxer.addTrack(format)
+                    trackIndexMap[i] = dstTrack
+                    extractor.selectTrack(i)
+                    if (mime.startsWith("video/") && videoTrackOrig < 0) {
+                        videoTrackOrig = i
+                    }
+                }
+            }
+
+            if (trackIndexMap.isEmpty()) {
+                return false
+            }
+
+            // Pertahankan orientasi video asli jika ada metadata rotasi
+            val retriever = MediaMetadataRetriever()
+            try {
+                setRetrieverDataSource(retriever, originalUri)
+                val rotation =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                        ?.toIntOrNull() ?: 0
+                if (rotation != 0) {
+                    muxer.setOrientationHint(rotation)
+                }
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+
+            muxer.start()
+
+            val startUs = startMs * 1000L
+            val endUs = endMs * 1000L
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+
+            val bufferSize = 1024 * 1024
+            val buffer = ByteBuffer.allocate(bufferSize)
+            val bufferInfo = MediaCodec.BufferInfo()
+            val trackLastPts = HashMap<Int, Long>()
+            var baseAnchorUs = -1L
+
+            while (true) {
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs < 0 || sampleTimeUs > endUs) {
+                    break
+                }
+
+                val srcTrack = extractor.sampleTrackIndex
+                val dstTrack = trackIndexMap[srcTrack]
+                if (dstTrack != null) {
+                    if (baseAnchorUs < 0L) {
+                        baseAnchorUs = sampleTimeUs
+                    }
+                    var normalizedPts = (sampleTimeUs - baseAnchorUs).coerceAtLeast(0L)
+                    val prevPts = trackLastPts[dstTrack] ?: -1L
+                    if (normalizedPts <= prevPts) {
+                        normalizedPts = prevPts + 1L
+                    }
+                    trackLastPts[dstTrack] = normalizedPts
+
+                    bufferInfo.offset = 0
+                    bufferInfo.size = sampleSize
+                    bufferInfo.presentationTimeUs = normalizedPts
+                    bufferInfo.flags = extractor.sampleFlags
+                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                }
+
+                extractor.advance()
+            }
+
+            muxer.stop()
+            outputFile.exists() && outputFile.length() > 0L
+        } catch (_: Exception) {
+            if (outputFile.exists()) outputFile.delete()
+            false
+        } finally {
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun reencodeSegmentWithMedia3(
+        call: PluginCall,
+        originalUri: String,
+        startMs: Long,
+        endMs: Long,
+        aspectRatio: String,
+        outputFile: File,
+        fileName: String,
+        modeLabel: String
+    ) {
+        try {
+            if (outputFile.exists()) outputFile.delete()
+            notifyProgress("exportProgress", 10, "Menyiapkan ekspor presisi dari video asli...")
+
+            val sourceUri = parseSourceUri(originalUri)
+            val mediaItem = MediaItem.Builder()
+                .setUri(sourceUri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                        .setEndPositionMs(endMs)
+                        .build()
+                )
+                .build()
+
+            val (targetW, targetH) = resolveOutputDimensions("1080p", aspectRatio)
+            val presentation = Presentation.createForWidthAndHeight(
+                targetW,
+                targetH,
+                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+
+            val editedItem = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), listOf(presentation)))
+                .build()
+
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        stopProgressPolling()
+                        bgExecutor.execute {
+                            val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                            notifyProgress("exportProgress", 100, "Ekspor selesai")
+                            val result = JSObject().apply {
+                                put("outputUri", publicUri ?: Uri.fromFile(outputFile).toString())
+                                put("outputPath", outputFile.absolutePath)
+                                put("fileName", fileName)
+                                put("sizeBytes", outputFile.length())
+                                put("durationMs", endMs - startMs)
+                                put("modeUsed", modeLabel)
+                            }
+                            call.resolve(result)
+                        }
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        stopProgressPolling()
+                        if (outputFile.exists()) outputFile.delete()
+                        call.reject(
+                            "Ekspor video asli gagal: ${exportException.message}",
+                            exportException
+                        )
+                    }
+                })
+                .build()
+
+            activeTransformer = transformer
+            transformer.start(editedItem, outputFile.absolutePath)
+            startProgressPolling(transformer, "exportProgress", "Merender dari video asli...")
+        } catch (e: Exception) {
+            stopProgressPolling()
+            call.reject("Gagal memulai ekspor video asli: ${e.message}", e)
+        }
+    }
+
+    private fun copyToGalleryMediaStore(sourceFile: File, displayName: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(
+                    MediaStore.Video.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_MOVIES}/VideoQu"
+                )
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val itemUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return null
+
+            resolver.openOutputStream(itemUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            }
+
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(itemUri, values, null, null)
+            itemUri.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @PluginMethod
+    fun cleanupProxies(call: PluginCall) {
+        val pathsArray: JSArray? = call.getArray("proxyPaths")
+        bgExecutor.execute {
+            try {
+                val cacheRoot = context.cacheDir.canonicalPath
+                var deletedCount = 0
+                var freedBytes = 0L
+
+                if (pathsArray != null && pathsArray.length() > 0) {
+                    for (i in 0 until pathsArray.length()) {
+                        val path = pathsArray.optString(i, "")
+                        if (path.isBlank()) continue
+                        val target = File(path)
+                        if (target.exists() && target.canonicalPath.startsWith(cacheRoot)) {
+                            val size = target.length()
+                            if (target.delete()) {
+                                deletedCount++
+                                freedBytes += size
+                            }
+                        }
+                    }
+                } else {
+                    // Bersihkan seluruh cache proxy sementara bila daftar kosong
+                    val proxyDir = getProxyCacheDir()
+                    proxyDir.listFiles()?.forEach { f ->
+                        val size = f.length()
+                        if (f.delete()) {
+                            deletedCount++
+                            freedBytes += size
+                        }
+                    }
+                }
+
+                val result = JSObject().apply {
+                    put("deletedCount", deletedCount)
+                    put("freedBytes", freedBytes)
+                }
+                call.resolve(result)
+            } catch (e: Exception) {
+                call.reject("Gagal membersihkan file proxy di cache: ${e.message}", e)
             }
         }
     }
@@ -117,7 +891,7 @@ class VideoEditorPlugin : Plugin() {
                     val contrast = clipJson.optDouble("contrast", 0.0).toFloat().coerceIn(-0.8f, 0.8f)
                     val muted = clipJson.optBoolean("muted", false)
 
-                    val mediaBuilder = MediaItem.Builder().setUri(Uri.parse(uriStr))
+                    val mediaBuilder = MediaItem.Builder().setUri(parseSourceUri(uriStr))
                     if (trimEndMs > trimStartMs) {
                         mediaBuilder.setClippingConfiguration(
                             MediaItem.ClippingConfiguration.Builder()
@@ -163,8 +937,7 @@ class VideoEditorPlugin : Plugin() {
                     return@post
                 }
 
-                val outDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
-                if (!outDir.exists()) outDir.mkdirs()
+                val outDir = getExportsDir()
                 val outputFile = File(outDir, outputFileName)
                 if (outputFile.exists()) outputFile.delete()
 
@@ -175,7 +948,7 @@ class VideoEditorPlugin : Plugin() {
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                             stopProgressPolling()
-                            notifyExportProgress(100)
+                            notifyProgress("exportProgress", 100, "Ekspor selesai")
                             val result = JSObject().apply {
                                 put("outputPath", outputFile.absolutePath)
                                 put("fileName", outputFile.name)
@@ -198,7 +971,7 @@ class VideoEditorPlugin : Plugin() {
 
                 activeTransformer = transformer
                 transformer.start(composition, outputFile.absolutePath)
-                startProgressPolling(transformer)
+                startProgressPolling(transformer, "exportProgress", "Merender timeline...")
             } catch (e: Exception) {
                 stopProgressPolling()
                 call.reject("Gagal memulai ekspor Media3: ${e.message}", e)
@@ -216,14 +989,18 @@ class VideoEditorPlugin : Plugin() {
         }
     }
 
-    private fun startProgressPolling(transformer: Transformer) {
+    private fun startProgressPolling(
+        transformer: Transformer,
+        eventName: String,
+        message: String
+    ) {
         stopProgressPolling()
         val holder = ProgressHolder()
         val runnable = object : Runnable {
             override fun run() {
                 val state = transformer.getProgress(holder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                    notifyExportProgress(holder.progress)
+                    notifyProgress(eventName, holder.progress, message)
                 }
                 mainHandler.postDelayed(this, 250L)
             }
@@ -237,18 +1014,36 @@ class VideoEditorPlugin : Plugin() {
         progressRunnable = null
     }
 
-    private fun notifyExportProgress(progress: Int) {
-        val data = JSObject().put("progress", progress.coerceIn(0, 100))
-        notifyListeners("exportProgress", data)
+    private fun notifyProgress(eventName: String, progress: Int, message: String) {
+        val data = JSObject().apply {
+            put("progress", progress.coerceIn(0, 100))
+            put("message", message)
+        }
+        notifyListeners(eventName, data)
+    }
+
+    private fun computeProxyDimensions(width: Int, height: Int): Pair<Int, Int> {
+        val safeW = width.coerceAtLeast(16)
+        val safeH = height.coerceAtLeast(16)
+        return if (safeW >= safeH) {
+            val targetH = minOf(480, (safeH / 2) * 2)
+            val scaledW = (((safeW.toFloat() / safeH.toFloat()) * targetH).toInt() / 2) * 2
+            Pair(scaledW.coerceAtLeast(16), targetH.coerceAtLeast(16))
+        } else {
+            val targetW = minOf(480, (safeW / 2) * 2)
+            val scaledH = (((safeH.toFloat() / safeW.toFloat()) * targetW).toInt() / 2) * 2
+            Pair(targetW.coerceAtLeast(16), scaledH.coerceAtLeast(16))
+        }
     }
 
     private fun resolveOutputDimensions(resolution: String, aspectRatio: String): Pair<Int, Int> {
         val baseShort = if (resolution == "1080p") 1080 else 720
+        val baseLong = if (resolution == "1080p") 1920 else 1280
         return when (aspectRatio) {
-            "9:16" -> Pair(baseShort, if (resolution == "1080p") 1920 else 1280)
+            "9:16" -> Pair(baseShort, baseLong)
             "1:1" -> Pair(baseShort, baseShort)
-            "4:5" -> Pair(baseShort, (baseShort * 5) / 4)
-            else -> Pair(if (resolution == "1080p") 1920 else 1280, baseShort)
+            "4:5" -> Pair(baseShort, ((baseShort * 5) / 4 / 2) * 2)
+            else -> Pair(baseLong, baseShort)
         }
     }
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Film, ImagePlus, SlidersHorizontal, Type } from 'lucide-react';
+import { Film, ImagePlus, Scissors, SlidersHorizontal, Type } from 'lucide-react';
 import { TopBar } from './components/editor/TopBar';
+import { ProxyWorkflowPanel } from './components/editor/ProxyWorkflowPanel';
 import { VideoPreview } from './components/editor/VideoPreview';
 import { TimelineTrack } from './components/editor/TimelineTrack';
 import { InspectorPanel } from './components/editor/InspectorPanel';
@@ -17,6 +18,7 @@ import {
   EditorTab,
   EngineStatus,
   MediaAsset,
+  ProxyPrepareResult,
   TextOverlay,
   TimelineClip,
 } from './types';
@@ -26,6 +28,7 @@ const MOBILE_TABS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'proxy', label: 'Potong', icon: Scissors },
   { id: 'timeline', label: 'Timeline', icon: Film },
   { id: 'media', label: 'Media', icon: ImagePlus },
   { id: 'teks', label: 'Teks', icon: Type },
@@ -33,7 +36,7 @@ const MOBILE_TABS: Array<{
 ];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<EditorTab>('timeline');
+  const [activeTab, setActiveTab] = useState<EditorTab>('proxy');
   const [mediaLibrary, setMediaLibrary] = useState<MediaAsset[]>(STARTER_MEDIA_ASSETS);
   const [clips, setClips] = useState<TimelineClip[]>(() => [
     createTimelineClipFromMedia(STARTER_MEDIA_ASSETS[0]),
@@ -63,11 +66,10 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [engineStatus, setEngineStatus] = useState<EngineStatus>({
     isNativeAndroid: false,
-    engineLabel: 'Web Canvas Renderer',
+    engineLabel: 'Browser Preview (Bridge Kotlin Siap di APK)',
     hardwareAccelerated: false,
   });
 
-  // Ensure initial clip selection points to first clip
   useEffect(() => {
     if (!selectedClipId && clips.length > 0) {
       setSelectedClipId(clips[0].id);
@@ -87,10 +89,9 @@ export default function App() {
 
   const totalDurationSec = useMemo(() => getTotalTimelineDuration(clips), [clips]);
 
-  // Playback loop
   const lastTickRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!isPlaying || totalDurationSec <= 0) {
+    if (!isPlaying || totalDurationSec <= 0 || activeTab === 'proxy') {
       lastTickRef.current = null;
       return;
     }
@@ -114,9 +115,8 @@ export default function App() {
 
     frameId = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frameId);
-  }, [isPlaying, totalDurationSec]);
+  }, [isPlaying, totalDurationSec, activeTab]);
 
-  // Keep currentTimeSec within bounds if clips change
   useEffect(() => {
     if (currentTimeSec > totalDurationSec) {
       setCurrentTimeSec(Math.max(0, totalDurationSec));
@@ -153,6 +153,26 @@ export default function App() {
     } finally {
       setIsImporting(false);
     }
+  };
+
+  const handleAddProxyToTimeline = (proxy: ProxyPrepareResult) => {
+    const asset: MediaAsset = {
+      id: `proxy-${Date.now()}`,
+      name: proxy.displayName,
+      sourceType: 'file',
+      srcUrl: proxy.proxyPlayableUrl,
+      nativeUri: proxy.originalUri,
+      thumbnailUrl: '',
+      durationSec: Math.max(0.5, Number((proxy.durationMs / 1000).toFixed(2))),
+      width: proxy.width,
+      height: proxy.height,
+    };
+    setMediaLibrary((prev) => [asset, ...prev]);
+    const newClip = createTimelineClipFromMedia(asset);
+    setClips((prev) => [...prev, newClip]);
+    setSelectedClipId(newClip.id);
+    setActiveTab('timeline');
+    showToast(`${proxy.displayName} ditambahkan ke timeline.`);
   };
 
   const handleAddMediaToTimeline = (asset: MediaAsset) => {
@@ -278,7 +298,10 @@ export default function App() {
     <div className="h-[100dvh] w-full flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
       <TopBar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          setIsPlaying(false);
+          setActiveTab(tab);
+        }}
         onOpenExport={() => {
           setIsPlaying(false);
           setIsExportOpen(true);
@@ -286,76 +309,82 @@ export default function App() {
         hasClips={clips.length > 0}
       />
 
-      {/* Main Studio Workspace */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-          <VideoPreview
-            clips={clips}
-            textOverlays={textOverlays}
-            currentTimeSec={currentTimeSec}
-            totalDurationSec={totalDurationSec}
-            isPlaying={isPlaying}
-            aspectRatio={aspectRatio}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
-            onSeekStart={() => {
-              setIsPlaying(false);
-              setCurrentTimeSec(0);
-            }}
-            onSplitAtPlayhead={handleSplitAtPlayhead}
-            onChangeAspectRatio={setAspectRatio}
-          />
-
-          <TimelineTrack
-            clips={clips}
-            textOverlays={textOverlays}
-            selectedClipId={selectedClipId}
-            selectedOverlayId={selectedOverlayId}
-            currentTimeSec={currentTimeSec}
-            totalDurationSec={totalDurationSec}
-            onSelectClip={(id) => {
-              setSelectedClipId(id);
-              if (activeTab === 'media' || activeTab === 'teks') {
-                setActiveTab('timeline');
-              }
-            }}
-            onSelectOverlay={(id) => {
-              setSelectedOverlayId(id);
-              setActiveTab('teks');
-            }}
-            onSeek={(t) => {
-              setIsPlaying(false);
-              setCurrentTimeSec(t);
-            }}
-            onMoveClip={handleMoveClip}
-            onSplitClip={handleSplitAtPlayhead}
-            onDuplicateClip={handleDuplicateClip}
-            onToggleMuteClip={handleToggleMuteClip}
-            onDeleteClip={handleDeleteClip}
-          />
-        </div>
-
-        <InspectorPanel
-          activeTab={activeTab}
-          mediaLibrary={mediaLibrary}
-          selectedClip={selectedClip}
-          selectedOverlay={selectedOverlay}
-          textOverlays={textOverlays}
-          totalDurationSec={totalDurationSec}
-          currentTimeSec={currentTimeSec}
-          isImporting={isImporting}
-          onImportFiles={handleImportFiles}
-          onAddMediaToTimeline={handleAddMediaToTimeline}
-          onUpdateClip={handleUpdateClip}
-          onAddTextOverlay={handleAddTextOverlay}
-          onSelectOverlay={setSelectedOverlayId}
-          onUpdateOverlay={handleUpdateOverlay}
-          onDeleteOverlay={handleDeleteOverlay}
+      {activeTab === 'proxy' ? (
+        <ProxyWorkflowPanel
+          engineStatus={engineStatus}
+          onAddProxyToTimeline={handleAddProxyToTimeline}
         />
-      </main>
+      ) : (
+        <main className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+            <VideoPreview
+              clips={clips}
+              textOverlays={textOverlays}
+              currentTimeSec={currentTimeSec}
+              totalDurationSec={totalDurationSec}
+              isPlaying={isPlaying}
+              aspectRatio={aspectRatio}
+              onTogglePlay={() => setIsPlaying((p) => !p)}
+              onSeekStart={() => {
+                setIsPlaying(false);
+                setCurrentTimeSec(0);
+              }}
+              onSplitAtPlayhead={handleSplitAtPlayhead}
+              onChangeAspectRatio={setAspectRatio}
+            />
+
+            <TimelineTrack
+              clips={clips}
+              textOverlays={textOverlays}
+              selectedClipId={selectedClipId}
+              selectedOverlayId={selectedOverlayId}
+              currentTimeSec={currentTimeSec}
+              totalDurationSec={totalDurationSec}
+              onSelectClip={(id) => {
+                setSelectedClipId(id);
+                if (activeTab === 'media' || activeTab === 'teks') {
+                  setActiveTab('timeline');
+                }
+              }}
+              onSelectOverlay={(id) => {
+                setSelectedOverlayId(id);
+                setActiveTab('teks');
+              }}
+              onSeek={(t) => {
+                setIsPlaying(false);
+                setCurrentTimeSec(t);
+              }}
+              onMoveClip={handleMoveClip}
+              onSplitClip={handleSplitAtPlayhead}
+              onDuplicateClip={handleDuplicateClip}
+              onToggleMuteClip={handleToggleMuteClip}
+              onDeleteClip={handleDeleteClip}
+            />
+          </div>
+
+          <InspectorPanel
+            activeTab={activeTab}
+            mediaLibrary={mediaLibrary}
+            selectedClip={selectedClip}
+            selectedOverlay={selectedOverlay}
+            textOverlays={textOverlays}
+            totalDurationSec={totalDurationSec}
+            currentTimeSec={currentTimeSec}
+            isImporting={isImporting}
+            onImportFiles={handleImportFiles}
+            onAddMediaToTimeline={handleAddMediaToTimeline}
+            onUpdateClip={handleUpdateClip}
+            onAddTextOverlay={handleAddTextOverlay}
+            onSelectOverlay={setSelectedOverlayId}
+            onUpdateOverlay={handleUpdateOverlay}
+            onDeleteOverlay={handleDeleteOverlay}
+          />
+        </main>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       <nav
-        className="md:hidden h-14 bg-zinc-950 border-t border-zinc-800 grid grid-cols-4 items-center shrink-0 z-30"
+        className="md:hidden h-14 bg-zinc-950 border-t border-zinc-800 grid grid-cols-5 items-center shrink-0 z-30"
         aria-label="Navigasi Editor Mobile"
       >
         {MOBILE_TABS.map((tab) => {
@@ -365,8 +394,11 @@ export default function App() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+              onClick={() => {
+                setIsPlaying(false);
+                setActiveTab(tab.id);
+              }}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer transition-colors ${
                 isActive ? 'text-amber-400' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >

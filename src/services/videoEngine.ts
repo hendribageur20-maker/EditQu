@@ -2,27 +2,64 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
 import {
   AspectRatioId,
+  CleanupProxiesResult,
   EngineStatus,
   ExportResultInfo,
   ExportSettings,
   MediaAsset,
+  OriginalSegmentExportResult,
+  ProxyPrepareResult,
+  StorageCheckResult,
   TextOverlay,
   TimelineClip,
 } from '../types';
 
-interface VideoEditorNativePlugin {
+export interface VideoEditorPluginContract {
   getEngineInfo(): Promise<{
     engine: string;
     version: string;
     hardwareAccelerated: boolean;
     platform: string;
   }>;
+  checkAvailableStorage(): Promise<StorageCheckResult>;
+  pickVideo(): Promise<{
+    uri: string;
+    displayName: string;
+  }>;
   probeVideo(options: { uri: string }): Promise<{
     durationMs: number;
     width: number;
     height: number;
     rotation: number;
+    hasAudio?: boolean;
   }>;
+  prepareProxyAndAudio(options: { uriOrPath: string }): Promise<{
+    originalUri: string;
+    proxyFilePath: string;
+    audioFilePath: string | null;
+    hasAudio: boolean;
+    durationMs: number;
+    width: number;
+    height: number;
+    proxyWidth: number;
+    proxyHeight: number;
+    proxySizeBytes: number;
+  }>;
+  exportSegmentFromOriginal(options: {
+    originalUri: string;
+    startMs: number;
+    endMs: number;
+    aspectRatio: AspectRatioId;
+    fastCopy: boolean;
+  }): Promise<{
+    outputUri: string;
+    outputPath: string;
+    fileName: string;
+    sizeBytes: number;
+    durationMs: number;
+    modeUsed: string;
+  }>;
+  cleanupProxies(options: { proxyPaths: string[] }): Promise<CleanupProxiesResult>;
   exportVideo(options: {
     clips: Array<{
       uri: string;
@@ -44,12 +81,16 @@ interface VideoEditorNativePlugin {
   }>;
   cancelExport(): Promise<void>;
   addListener(
-    eventName: 'exportProgress',
-    listenerFunc: (data: { progress: number }) => void
+    eventName: 'exportProgress' | 'proxyProgress',
+    listenerFunc: (data: { progress: number; message?: string }) => void
   ): Promise<PluginListenerHandle>;
 }
 
-const VideoEditorNative = registerPlugin<VideoEditorNativePlugin>('VideoEditor');
+export const VideoEditorNative = registerPlugin<VideoEditorPluginContract>('VideoEditor');
+
+export function isNativeAndroid(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
 
 export function getClipEffectiveDuration(clip: TimelineClip): number {
   const raw = Math.max(0.2, clip.trimEndSec - clip.trimStartSec);
@@ -66,6 +107,14 @@ export function formatTimecode(seconds: number): string {
   const secs = Math.floor(clamped % 60);
   const tenths = Math.floor((clamped - Math.floor(clamped)) * 10);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function buildCssFilter(clip: TimelineClip): string {
@@ -121,7 +170,7 @@ export function resolveDimensions(
 }
 
 export async function detectEngineStatus(): Promise<EngineStatus> {
-  if (Capacitor.isNativePlatform()) {
+  if (isNativeAndroid()) {
     try {
       const info = await VideoEditorNative.getEngineInfo();
       return {
@@ -139,9 +188,309 @@ export async function detectEngineStatus(): Promise<EngineStatus> {
   }
   return {
     isNativeAndroid: false,
-    engineLabel: 'Web Canvas Renderer (Siap Bridge Kotlin)',
+    engineLabel: 'Browser Preview (Bridge Kotlin Siap di APK)',
     hardwareAccelerated: false,
   };
+}
+
+export async function checkAvailableStorage(): Promise<StorageCheckResult> {
+  if (isNativeAndroid()) {
+    return VideoEditorNative.checkAvailableStorage();
+  }
+
+  // Fallback browser storage estimate via StorageManager API
+  if (navigator.storage && typeof navigator.storage.estimate === 'function') {
+    const estimate = await navigator.storage.estimate();
+    const quota = estimate.quota || 2 * 1024 * 1024 * 1024;
+    const usage = estimate.usage || 0;
+    const availableBytes = Math.max(0, quota - usage);
+    const availableMb = Math.round((availableBytes / (1024 * 1024)) * 10) / 10;
+    return {
+      availableBytes,
+      availableMb,
+      totalBytes: quota,
+      sufficientForEditing: availableBytes >= 150 * 1024 * 1024,
+      cachePath: 'browser-cache://videoqu_proxies',
+      exportPath: 'browser-downloads://VideoQu_Exports',
+    };
+  }
+
+  return {
+    availableBytes: 1024 * 1024 * 1024,
+    availableMb: 1024,
+    totalBytes: 2 * 1024 * 1024 * 1024,
+    sufficientForEditing: true,
+    cachePath: 'browser-cache://videoqu_proxies',
+    exportPath: 'browser-downloads://VideoQu_Exports',
+  };
+}
+
+export async function pickVideoNative(): Promise<{ uri: string; displayName: string }> {
+  if (!isNativeAndroid()) {
+    throw new Error('pickVideoNative hanya tersedia di perangkat Android APK.');
+  }
+  return VideoEditorNative.pickVideo();
+}
+
+export async function prepareProxyAndAudio(
+  uriOrPath: string,
+  options?: {
+    displayName?: string;
+    browserFile?: File;
+    onProgress?: (progress: number, message?: string) => void;
+  }
+): Promise<ProxyPrepareResult> {
+  if (isNativeAndroid()) {
+    let listener: PluginListenerHandle | undefined;
+    try {
+      if (options?.onProgress) {
+        listener = await VideoEditorNative.addListener('proxyProgress', (ev) => {
+          options.onProgress?.(ev.progress, ev.message);
+        });
+      }
+      const res = await VideoEditorNative.prepareProxyAndAudio({ uriOrPath });
+      return {
+        originalUri: res.originalUri,
+        displayName: options?.displayName || uriOrPath.split('/').pop() || 'Video Asli',
+        proxyFilePath: res.proxyFilePath,
+        proxyPlayableUrl: Capacitor.convertFileSrc(res.proxyFilePath),
+        audioFilePath: res.audioFilePath,
+        audioPlayableUrl: res.audioFilePath ? Capacitor.convertFileSrc(res.audioFilePath) : null,
+        hasAudio: res.hasAudio,
+        durationMs: res.durationMs,
+        width: res.width,
+        height: res.height,
+        proxyWidth: res.proxyWidth,
+        proxyHeight: res.proxyHeight,
+        proxySizeBytes: res.proxySizeBytes,
+      };
+    } finally {
+      if (listener) {
+        await listener.remove();
+      }
+    }
+  }
+
+  // Fallback Browser Preview: analisis file video asli & buat URL preview lokal
+  const file = options?.browserFile;
+  if (!file) {
+    throw new Error('Di mode browser preview, pilih file video melalui tombol Pilih Video.');
+  }
+
+  options?.onProgress?.(20, 'Membaca metadata video asli...');
+  const objectUrl = URL.createObjectURL(file);
+
+  const meta = await new Promise<{
+    durationMs: number;
+    width: number;
+    height: number;
+    hasAudio: boolean;
+  }>((resolve, reject) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.src = objectUrl;
+    video.onloadedmetadata = () => {
+      const durationMs = Math.round((Number.isFinite(video.duration) ? video.duration : 5) * 1000);
+      const width = video.videoWidth || 1280;
+      const height = video.videoHeight || 720;
+
+      // Deteksi track audio di browser
+      const vidAny = video as HTMLVideoElement & {
+        mozHasAudio?: boolean;
+        webkitAudioDecodedByteCount?: number;
+        audioTracks?: { length: number };
+      };
+      const hasAudio =
+        Boolean(vidAny.mozHasAudio) ||
+        Boolean(vidAny.audioTracks && vidAny.audioTracks.length > 0) ||
+        (typeof vidAny.webkitAudioDecodedByteCount === 'number'
+          ? vidAny.webkitAudioDecodedByteCount > 0
+          : true);
+
+      resolve({ durationMs, width, height, hasAudio });
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('File video tidak dapat didekode oleh browser.'));
+    };
+  });
+
+  options?.onProgress?.(100, 'Preview siap (mode browser)');
+  const proxyH = meta.width >= meta.height ? Math.min(480, meta.height) : Math.round((Math.min(480, meta.width) * meta.height) / meta.width);
+  const proxyW = meta.width >= meta.height ? Math.round((proxyH * meta.width) / meta.height) : Math.min(480, meta.width);
+
+  return {
+    originalUri: objectUrl,
+    displayName: file.name,
+    proxyFilePath: objectUrl,
+    proxyPlayableUrl: objectUrl,
+    audioFilePath: meta.hasAudio ? `browser-audio://${file.name}.m4a` : null,
+    audioPlayableUrl: null,
+    hasAudio: meta.hasAudio,
+    durationMs: meta.durationMs,
+    width: meta.width,
+    height: meta.height,
+    proxyWidth: proxyW,
+    proxyHeight: proxyH,
+    proxySizeBytes: file.size,
+  };
+}
+
+export async function exportSegmentFromOriginal(
+  params: {
+    originalUri: string;
+    startMs: number;
+    endMs: number;
+    aspectRatio: AspectRatioId;
+    fastCopy: boolean;
+  },
+  options?: {
+    onProgress?: (progress: number, message?: string) => void;
+    abortSignal?: AbortSignal;
+  }
+): Promise<OriginalSegmentExportResult> {
+  if (params.endMs <= params.startMs) {
+    throw new Error('Rentang waktu tidak valid: waktu akhir harus lebih besar dari waktu awal.');
+  }
+
+  if (isNativeAndroid()) {
+    let listener: PluginListenerHandle | undefined;
+    try {
+      if (options?.onProgress) {
+        listener = await VideoEditorNative.addListener('exportProgress', (ev) => {
+          options.onProgress?.(ev.progress, ev.message);
+        });
+      }
+      const res = await VideoEditorNative.exportSegmentFromOriginal(params);
+      return {
+        ...res,
+        playableUrl: Capacitor.convertFileSrc(res.outputPath),
+      };
+    } finally {
+      if (listener) {
+        await listener.remove();
+      }
+    }
+  }
+
+  // Fallback Browser Preview: potong & render ulang segmen dari sumber asli via Canvas + MediaRecorder
+  const startSec = params.startMs / 1000;
+  const endSec = params.endMs / 1000;
+  const durationSec = Math.max(0.2, endSec - startSec);
+
+  const video = document.createElement('video');
+  video.src = params.originalUri;
+  video.muted = true;
+  video.playsInline = true;
+
+  await new Promise<void>((resolve, reject) => {
+    video.onloadeddata = () => resolve();
+    video.onerror = () => reject(new Error('Gagal memuat video asli untuk ekspor di browser.'));
+  });
+
+  const srcW = video.videoWidth || 1280;
+  const srcH = video.videoHeight || 720;
+  const targetDims = params.fastCopy
+    ? { width: srcW, height: srcH }
+    : resolveDimensions('720p', params.aspectRatio);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetDims.width;
+  canvas.height = targetDims.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context tidak tersedia.');
+  }
+
+  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9'
+    : 'video/webm';
+
+  const stream = canvas.captureStream(30);
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: 3_500_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const done = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    recorder.onerror = () => reject(new Error('MediaRecorder gagal merekam segmen video.'));
+  });
+
+  recorder.start(200);
+  const stepSec = 1 / 24;
+  const totalFrames = Math.max(1, Math.round(durationSec / stepSec));
+
+  try {
+    for (let f = 0; f < totalFrames; f++) {
+      if (options?.abortSignal?.aborted) {
+        recorder.stop();
+        throw new Error('Ekspor dibatalkan.');
+      }
+
+      const targetTime = Math.min(endSec, startSec + f * stepSec);
+      video.currentTime = targetTime;
+      await new Promise<void>((resolve) => {
+        const onSeeked = () => {
+          video.removeEventListener('seeked', onSeeked);
+          resolve();
+        };
+        video.addEventListener('seeked', onSeeked);
+        setTimeout(() => {
+          video.removeEventListener('seeked', onSeeked);
+          resolve();
+        }, 90);
+      });
+
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawCoverImage(ctx, video, srcW, srcH, canvas.width, canvas.height, 1);
+
+      const pct = Math.min(98, Math.round(((f + 1) / totalFrames) * 100));
+      options?.onProgress?.(pct, 'Merender segmen dari video asli...');
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    recorder.stop();
+    const blob = await done;
+    options?.onProgress?.(100, 'Ekspor selesai');
+
+    const fileName = `VideoQu_Cut_${Date.now()}.webm`;
+    const blobUrl = URL.createObjectURL(blob);
+
+    return {
+      outputUri: blobUrl,
+      outputPath: fileName,
+      playableUrl: blobUrl,
+      fileName,
+      sizeBytes: blob.size,
+      durationMs: params.endMs - params.startMs,
+      modeUsed: params.fastCopy ? 'browser-canvas-copy' : `browser-reencode-${params.aspectRatio}`,
+    };
+  } catch (err) {
+    if (recorder.state !== 'inactive') recorder.stop();
+    throw err;
+  }
+}
+
+export async function cleanupProxies(proxyPaths: string[]): Promise<CleanupProxiesResult> {
+  if (isNativeAndroid()) {
+    return VideoEditorNative.cleanupProxies({ proxyPaths });
+  }
+
+  let deletedCount = 0;
+  for (const path of proxyPaths) {
+    if (path.startsWith('blob:')) {
+      URL.revokeObjectURL(path);
+      deletedCount++;
+    }
+  }
+  return { deletedCount, freedBytes: 0 };
 }
 
 export async function probeBrowserVideo(file: File): Promise<MediaAsset> {
@@ -292,7 +641,7 @@ export async function exportTimelineVideo(
   }
 
   const nativeClips = clips.filter((c) => Boolean(c.nativeUri));
-  if (Capacitor.isNativePlatform() && nativeClips.length === clips.length) {
+  if (isNativeAndroid() && nativeClips.length === clips.length) {
     let listenerHandle: PluginListenerHandle | undefined;
     try {
       listenerHandle = await VideoEditorNative.addListener('exportProgress', (data) => {
@@ -327,7 +676,6 @@ export async function exportTimelineVideo(
     }
   }
 
-  // Browser Web Canvas + MediaRecorder export (works seamlessly in Web Preview & local files)
   const { width, height } = resolveDimensions(settings.resolution, settings.aspectRatio);
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -355,7 +703,6 @@ export async function exportTimelineVideo(
   const totalDuration = Math.max(0.5, getTotalTimelineDuration(clips));
   let elapsedGlobal = 0;
 
-  // Preload image/video elements per clip
   const loadedImages = new Map<string, HTMLImageElement>();
   const loadedVideos = new Map<string, HTMLVideoElement>();
 
