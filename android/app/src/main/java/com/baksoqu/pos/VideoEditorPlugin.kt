@@ -40,6 +40,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -132,23 +133,26 @@ class VideoEditorPlugin : Plugin() {
             val statCache = StatFs(cacheDir.absolutePath)
             val statExport = StatFs(exportDir.absolutePath)
 
-            val availableCacheBytes = statCache.availableBlocksLong * statCache.blockSizeLong
-            val availableExportBytes = statExport.availableBlocksLong * statExport.blockSizeLong
-            val effectiveAvailable = minOf(availableCacheBytes, availableExportBytes)
-            val totalBytes = statExport.totalBlocksLong * statExport.blockSizeLong
-            val availableMb = effectiveAvailable / (1024.0 * 1024.0)
+            val availableCacheBytes: Long = statCache.availableBlocksLong * statCache.blockSizeLong
+            val availableExportBytes: Long = statExport.availableBlocksLong * statExport.blockSizeLong
+            val effectiveAvailable: Long = minOf(availableCacheBytes, availableExportBytes)
+            val totalBytes: Long = statExport.blockCountLong * statExport.blockSizeLong
+            val availableMb: Double = Math.round((effectiveAvailable / (1024.0 * 1024.0)) * 10.0) / 10.0
+            val sufficient: Boolean = effectiveAvailable >= 150L * 1024L * 1024L
+            val cachePath: String = cacheDir.absolutePath
+            val exportPath: String = exportDir.absolutePath
 
             val result = JSObject().apply {
                 put("availableBytes", effectiveAvailable)
-                put("availableMb", Math.round(availableMb * 10.0) / 10.0)
+                put("availableMb", availableMb)
                 put("totalBytes", totalBytes)
-                put("sufficientForEditing", effectiveAvailable >= 150L * 1024L * 1024L)
-                put("cachePath", cacheDir.absolutePath)
-                put("exportPath", exportDir.absolutePath)
+                put("sufficientForEditing", sufficient)
+                put("cachePath", cachePath)
+                put("exportPath", exportPath)
             }
             call.resolve(result)
         } catch (e: Exception) {
-            call.reject("Gagal mengecek sisa ruang penyimpanan: ${e.message}", e)
+            call.reject("Gagal mengecek sisa ruang penyimpanan: ${e.message ?: "Error tidak diketahui"}", e)
         }
     }
 
@@ -478,17 +482,26 @@ class VideoEditorPlugin : Plugin() {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         stopProgressPolling()
                         notifyProgress("proxyProgress", 100, "Proxy siap diputar")
+                        val resolvedDurationMs: Long =
+                            if (durationMs > 0L) durationMs else exportResult.durationMs
+                        val proxySizeBytes: Long = proxyFile.length()
+                        val proxyPath: String = proxyFile.absolutePath
+
                         val result = JSObject().apply {
                             put("originalUri", originalUri)
-                            put("proxyFilePath", proxyFile.absolutePath)
-                            put("audioFilePath", audioFilePath)
+                            put("proxyFilePath", proxyPath)
+                            if (audioFilePath != null) {
+                                put("audioFilePath", audioFilePath)
+                            } else {
+                                put("audioFilePath", JSONObject.NULL as Any)
+                            }
                             put("hasAudio", hasAudio)
-                            put("durationMs", if (durationMs > 0) durationMs else exportResult.durationMs)
+                            put("durationMs", resolvedDurationMs)
                             put("width", originalWidth)
                             put("height", originalHeight)
                             put("proxyWidth", proxyW)
                             put("proxyHeight", proxyH)
-                            put("proxySizeBytes", proxyFile.length())
+                            put("proxySizeBytes", proxySizeBytes)
                         }
                         call.resolve(result)
                     }
@@ -547,12 +560,16 @@ class VideoEditorPlugin : Plugin() {
                     notifyProgress("exportProgress", 95, "Menyimpan hasil ke galeri...")
                     val publicUri = copyToGalleryMediaStore(outputFile, fileName)
                     notifyProgress("exportProgress", 100, "Ekspor selesai")
+                    val resolvedUri: String = publicUri ?: Uri.fromFile(outputFile).toString()
+                    val resolvedPath: String = outputFile.absolutePath
+                    val resolvedSize: Long = outputFile.length()
+                    val resolvedDur: Long = endMs - startMs
                     val result = JSObject().apply {
-                        put("outputUri", publicUri ?: Uri.fromFile(outputFile).toString())
-                        put("outputPath", outputFile.absolutePath)
+                        put("outputUri", resolvedUri)
+                        put("outputPath", resolvedPath)
                         put("fileName", fileName)
-                        put("sizeBytes", outputFile.length())
-                        put("durationMs", endMs - startMs)
+                        put("sizeBytes", resolvedSize)
+                        put("durationMs", resolvedDur)
                         put("modeUsed", "fast-copy")
                     }
                     call.resolve(result)
@@ -748,12 +765,16 @@ class VideoEditorPlugin : Plugin() {
                         bgExecutor.execute {
                             val publicUri = copyToGalleryMediaStore(outputFile, fileName)
                             notifyProgress("exportProgress", 100, "Ekspor selesai")
+                            val resolvedUri: String = publicUri ?: Uri.fromFile(outputFile).toString()
+                            val resolvedPath: String = outputFile.absolutePath
+                            val resolvedSize: Long = outputFile.length()
+                            val resolvedDur: Long = endMs - startMs
                             val result = JSObject().apply {
-                                put("outputUri", publicUri ?: Uri.fromFile(outputFile).toString())
-                                put("outputPath", outputFile.absolutePath)
+                                put("outputUri", resolvedUri)
+                                put("outputPath", resolvedPath)
                                 put("fileName", fileName)
-                                put("sizeBytes", outputFile.length())
-                                put("durationMs", endMs - startMs)
+                                put("sizeBytes", resolvedSize)
+                                put("durationMs", resolvedDur)
                                 put("modeUsed", modeLabel)
                             }
                             call.resolve(result)
