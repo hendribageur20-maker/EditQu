@@ -1,0 +1,69 @@
+export type VideoFilterId = 'normal' | 'vivid' | 'warm' | 'noir' | 'cinema' | 'fade';
+
+export type AspectRatioId = '16:9' | '9:16' | '1:1' | '4:5';
+
+export type EditorTab = 'timeline' | 'media' | 'teks' | 'filter';
+
+export interface MediaAsset {
+  id: string;
+  name: string;
+  sourceType: 'sample' | 'file';
+  srcUrl: string;
+  nativeUri?: string;
+  thumbnailUrl: string;
+  durationSec: number;
+  width: number;
+  height: number;
+}
+
+export interface TimelineClip {
+  id: string;
+  mediaId: string;
+  name: string;
+  sourceType: 'sample' | 'file';
+  srcUrl: string;
+  nativeUri?: string;
+  thumbnailUrl: string;
+  totalDurationSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  speed: number;
+  volume: number;
+  muted: boolean;
+  filter: VideoFilterId;
+  brightness: number; // -0.5 to 0.5
+  contrast: number;   // -0.5 to 0.5
+  saturation: number; // -0.5 to 0.5
+}
+
+export interface TextOverlay {
+  id: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+  xPercent: number; // 10 to 90
+  yPercent: number; // 10 to 90
+  fontSize: number; // 18 to 56
+  color: string;
+  hasBackdrop: boolean;
+}
+
+export interface ExportSettings {
+  resolution: '720p' | '1080p';
+  fps: 30 | 60;
+  aspectRatio: AspectRatioId;
+}
+
+export interface ExportResultInfo {
+  blobUrl?: string;
+  outputPath?: string;
+  fileName: string;
+  sizeBytes: number;
+  engineUsed: string;
+}
+
+export interface EngineStatus {
+  isNativeAndroid: boolean;
+  engineLabel: string;
+  hardwareAccelerated: boolean;
+}
