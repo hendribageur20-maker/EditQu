@@ -10,12 +10,43 @@ export type SegmentDecision = 'keep' | 'discard';
 
 export type TextStylePresetId = 'high_contrast_box' | 'keyword_highlight' | 'clean_minimal';
 
+export type ZoomMode = 'none' | 'zoom_in' | 'zoom_out' | 'focus_center';
+
+export type TransitionMode = 'cut' | 'fade' | 'slide';
+
+export interface ClipSource {
+  id: string;
+  uriOrPath: string;
+  proxyPath: string;
+  proxyPlayableUrl: string;
+  audioPath: string | null;
+  audioPlayableUrl: string | null;
+  hasAudio: boolean;
+  durationMs: number;
+  width: number;
+  height: number;
+  proxySizeBytes: number;
+  label: string;
+  proxyStatus: 'ready' | 'processing' | 'error';
+}
+
+export interface FinalExportConfig {
+  aspectRatio: AspectRatioId;
+  resolution: '720p' | '1080p';
+  mergeKeepSegments: boolean;
+  fastCopy: boolean;
+}
+
 export interface VideoSegment {
   id: string;
+  clipSourceId: string;
   title: string;
   startMs: number;
   endMs: number;
   decision: SegmentDecision;
+  speed: number;
+  zoomMode: ZoomMode;
+  transitionOut: TransitionMode;
   subtitleText: string;
   narrationDraft: string;
   titleSuggestions: string[];

@@ -3,6 +3,7 @@ package com.baksoqu.pos
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Matrix
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -21,13 +22,20 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.result.ActivityResult
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.SpeedChangingAudioProcessor
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Brightness
 import androidx.media3.effect.Contrast
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.SpeedChangeEffect
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -46,11 +54,14 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
 @CapacitorPlugin(name = "VideoEditor")
@@ -1406,6 +1417,530 @@ class VideoEditorPlugin : Plugin() {
         } catch (e: Exception) {
             stopProgressPolling()
             call.reject("Gagal memulai ekspor batch segmen Keep: ${e.message}", e)
+        }
+    }
+
+    private data class KeepSegmentSpec(
+        val id: String,
+        val title: String,
+        val originalUri: String,
+        val startMs: Long,
+        val endMs: Long,
+        val speed: Float,
+        val zoomMode: String,
+        val transitionOut: String,
+        val hasAudioHint: Boolean,
+        val ttsAudioPath: String?,
+        var sourceHasAudio: Boolean = false,
+        var ttsExists: Boolean = false
+    )
+
+    @PluginMethod
+    fun exportMergedKeepSegments(call: PluginCall) {
+        val segmentsArray = call.getArray("segments")
+        if (segmentsArray == null || segmentsArray.length() == 0) {
+            call.reject("Tidak ada segmen Keep yang valid untuk digabungkan.")
+            return
+        }
+
+        val aspectRatio = call.getString("aspectRatio") ?: "9:16"
+        val resolution = call.getString("resolution") ?: "1080p"
+        val mergeKeepSegments = call.getBoolean("mergeKeepSegments") ?: true
+        val fastCopy = call.getBoolean("fastCopy") ?: false
+
+        val parsedSpecs = mutableListOf<KeepSegmentSpec>()
+        for (i in 0 until segmentsArray.length()) {
+            val obj = segmentsArray.optJSONObject(i) ?: continue
+            val uri = obj.optString("originalUri", "").trim()
+            val startMs = obj.optLong("startMs", 0L).coerceAtLeast(0L)
+            val endMs = obj.optLong("endMs", 0L)
+            if (uri.isEmpty() || endMs <= startMs) continue
+
+            val speedVal = obj.optDouble("speed", 1.0).toFloat().coerceIn(0.25f, 4.0f)
+            val zoomMode = obj.optString("zoomMode", "none")
+            val transitionOut = obj.optString("transitionOut", "cut")
+            val hasAudioHint = obj.optBoolean("hasAudio", false)
+            val rawTts = if (obj.isNull("ttsAudioPath")) "" else obj.optString("ttsAudioPath", "")
+            val ttsPath = rawTts.trim().takeIf { it.isNotEmpty() }
+
+            parsedSpecs.add(
+                KeepSegmentSpec(
+                    id = obj.optString("id", "seg_$i"),
+                    title = obj.optString("title", "Segmen ${i + 1}"),
+                    originalUri = uri,
+                    startMs = startMs,
+                    endMs = endMs,
+                    speed = speedVal,
+                    zoomMode = zoomMode,
+                    transitionOut = transitionOut,
+                    hasAudioHint = hasAudioHint,
+                    ttsAudioPath = ttsPath
+                )
+            )
+        }
+
+        if (parsedSpecs.isEmpty()) {
+            call.reject("Rentang waktu atau URI video asli segmen Keep tidak valid.")
+            return
+        }
+
+        val specs = if (mergeKeepSegments) parsedSpecs else listOf(parsedSpecs.first())
+        val exportsDir = getExportsDir()
+        val fileName = "VideoQu_Final_${resolution}_${System.currentTimeMillis()}.mp4"
+        val outputFile = File(exportsDir, fileName)
+
+        // Fast-copy hanya berlaku jika 1 segmen tanpa perubahan kecepatan, zoom, transisi, atau TTS
+        if (fastCopy && specs.size == 1) {
+            val single = specs.first()
+            val noEffects = abs(single.speed - 1.0f) < 0.01f &&
+                single.zoomMode == "none" &&
+                single.transitionOut == "cut" &&
+                single.ttsAudioPath == null
+            if (noEffects) {
+                bgExecutor.execute {
+                    notifyProgress("exportProgress", 20, "Memotong cepat segmen Keep dari video asli...")
+                    val ok = fastCopySegmentWithMuxer(
+                        single.originalUri,
+                        single.startMs,
+                        single.endMs,
+                        outputFile
+                    )
+                    if (ok && outputFile.exists() && outputFile.length() > 0L) {
+                        val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                        notifyProgress("exportProgress", 100, "Ekspor hasil akhir selesai")
+                        val resolvedUri: String = publicUri ?: Uri.fromFile(outputFile).toString()
+                        val resolvedPath: String = outputFile.absolutePath
+                        val resolvedSize: Long = outputFile.length()
+                        val resolvedDur: Long = single.endMs - single.startMs
+                        val res = JSObject().apply {
+                            put("outputUri", resolvedUri)
+                            put("outputPath", resolvedPath)
+                            put("fileName", fileName)
+                            put("sizeBytes", resolvedSize)
+                            put("durationMs", resolvedDur)
+                            put("modeUsed", "fast-copy")
+                        }
+                        call.resolve(res)
+                        return@execute
+                    }
+                    prepareAndRunMergedExport(call, specs, aspectRatio, resolution, outputFile, fileName)
+                }
+                return
+            }
+        }
+
+        bgExecutor.execute {
+            prepareAndRunMergedExport(call, specs, aspectRatio, resolution, outputFile, fileName)
+        }
+    }
+
+    private fun sourceHasAudioTrack(uriOrPath: String): Boolean {
+        val extractor = MediaExtractor()
+        try {
+            setExtractorDataSource(extractor, uriOrPath)
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) return true
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            setRetrieverDataSource(retriever, uriOrPath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun writeWavHeader(
+        out: FileOutputStream,
+        pcmDataSize: Int,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ) {
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = channels * (bitsPerSample / 8)
+        val totalDataLen = pcmDataSize + 36
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(totalDataLen)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1.toShort())
+        header.putShort(channels.toShort())
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort(blockAlign.toShort())
+        header.putShort(bitsPerSample.toShort())
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(pcmDataSize)
+        out.write(header.array())
+    }
+
+    private fun createSilentWavFile(outFile: File, durationMs: Long): Boolean {
+        return try {
+            val sampleRate = 22050
+            val channels = 1
+            val bitsPerSample = 16
+            val bytesPerSec = sampleRate * channels * (bitsPerSample / 8)
+            val totalSamples = ((durationMs.coerceAtLeast(200L) * sampleRate) / 1000L).toInt()
+            val pcmSize = totalSamples * channels * (bitsPerSample / 8)
+            if (outFile.exists()) outFile.delete()
+            FileOutputStream(outFile).use { fos ->
+                writeWavHeader(fos, pcmSize, sampleRate, channels, bitsPerSample)
+                val zeroChunk = ByteArray(minOf(bytesPerSec, 16384))
+                var remaining = pcmSize
+                while (remaining > 0) {
+                    val toWrite = minOf(remaining, zeroChunk.size)
+                    fos.write(zeroChunk, 0, toWrite)
+                    remaining -= toWrite
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun fitWavToDuration(srcWav: File, outWav: File, durationMs: Long): Boolean {
+        return try {
+            val bytes = srcWav.readBytes()
+            if (bytes.size <= 44) return false
+            val header = ByteBuffer.wrap(bytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+            val channels = header.getShort(22).toInt().coerceAtLeast(1)
+            val sampleRate = header.getInt(24).coerceAtLeast(8000)
+            val bitsPerSample = header.getShort(34).toInt().coerceAtLeast(8)
+            val bytesPerSample = channels * (bitsPerSample / 8)
+            val targetFrames = ((durationMs.coerceAtLeast(200L) * sampleRate) / 1000L).toInt()
+            val targetPcmBytes = targetFrames * bytesPerSample
+            val srcPcmBytes = bytes.size - 44
+            val copyBytes = minOf(srcPcmBytes, targetPcmBytes)
+
+            if (outWav.exists()) outWav.delete()
+            FileOutputStream(outWav).use { fos ->
+                writeWavHeader(fos, targetPcmBytes, sampleRate, channels, bitsPerSample)
+                fos.write(bytes, 44, copyBytes)
+                var remaining = targetPcmBytes - copyBytes
+                if (remaining > 0) {
+                    val zeroChunk = ByteArray(16384)
+                    while (remaining > 0) {
+                        val toWrite = minOf(remaining, zeroChunk.size)
+                        fos.write(zeroChunk, 0, toWrite)
+                        remaining -= toWrite
+                    }
+                }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildSegmentVideoEffects(
+        spec: KeepSegmentSpec,
+        targetW: Int,
+        targetH: Int,
+        hasNextSegment: Boolean
+    ): List<Effect> {
+        val effects = mutableListOf<Effect>()
+        val segRawDurUs = ((spec.endMs - spec.startMs) * 1000L).coerceAtLeast(200_000L)
+        val transitionDurUs = minOf(450_000L, segRawDurUs / 3L)
+
+        // 1. Efek Zoom & Transisi Slide via MatrixTransformation
+        val needsMatrix = spec.zoomMode != "none" || (hasNextSegment && spec.transitionOut == "slide")
+        if (needsMatrix) {
+            var firstPtsUs = -1L
+            effects.add(MatrixTransformation { presentationTimeUs ->
+                if (firstPtsUs < 0L) firstPtsUs = presentationTimeUs
+                val elapsedUs = (presentationTimeUs - firstPtsUs).coerceAtLeast(0L)
+                val progress = (elapsedUs.toFloat() / segRawDurUs.toFloat()).coerceIn(0f, 1f)
+
+                val matrix = Matrix()
+                val scale = when (spec.zoomMode) {
+                    "zoom_in" -> 1.0f + 0.22f * progress
+                    "zoom_out" -> 1.22f - 0.22f * progress
+                    "focus_center" -> 1.25f
+                    else -> 1.0f
+                }
+                if (abs(scale - 1.0f) > 0.001f) {
+                    matrix.postScale(scale, scale)
+                }
+
+                if (hasNextSegment && spec.transitionOut == "slide") {
+                    val exitStartUs = (segRawDurUs - transitionDurUs).coerceAtLeast(0L)
+                    if (elapsedUs > exitStartUs && transitionDurUs > 0L) {
+                        val exitProgress =
+                            ((elapsedUs - exitStartUs).toFloat() / transitionDurUs.toFloat())
+                                .coerceIn(0f, 1f)
+                        matrix.postTranslate(-2.0f * exitProgress, 0f)
+                    }
+                }
+                matrix
+            })
+        }
+
+        // 2. Transisi Fade Out via RgbMatrix
+        if (hasNextSegment && spec.transitionOut == "fade") {
+            var firstFadePtsUs = -1L
+            effects.add(RgbMatrix { presentationTimeUs, _ ->
+                if (firstFadePtsUs < 0L) firstFadePtsUs = presentationTimeUs
+                val elapsedUs = (presentationTimeUs - firstFadePtsUs).coerceAtLeast(0L)
+                val exitStartUs = (segRawDurUs - transitionDurUs).coerceAtLeast(0L)
+                val factor = if (elapsedUs > exitStartUs && transitionDurUs > 0L) {
+                    val exitProgress =
+                        ((elapsedUs - exitStartUs).toFloat() / transitionDurUs.toFloat())
+                            .coerceIn(0f, 1f)
+                    (1.0f - exitProgress).coerceIn(0f, 1f)
+                } else {
+                    1.0f
+                }
+                floatArrayOf(
+                    factor, 0f, 0f, 0f,
+                    0f, factor, 0f, 0f,
+                    0f, 0f, factor, 0f,
+                    0f, 0f, 0f, 1f
+                )
+            })
+        }
+
+        // 3. Penyesuaian Kecepatan Video
+        if (abs(spec.speed - 1.0f) > 0.01f) {
+            val speedFactor = spec.speed
+            val speedProvider = object : SpeedProvider {
+                override fun getSpeed(presentationTimeUs: Long): Float = speedFactor
+                override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+            }
+            effects.add(SpeedChangeEffect(speedProvider))
+        }
+
+        // 4. Penyesuaian Rasio & Resolusi Output
+        effects.add(
+            Presentation.createForWidthAndHeight(
+                targetW,
+                targetH,
+                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+        )
+        return effects
+    }
+
+    private fun prepareAndRunMergedExport(
+        call: PluginCall,
+        specs: List<KeepSegmentSpec>,
+        aspectRatio: String,
+        resolution: String,
+        outputFile: File,
+        fileName: String
+    ) {
+        val tempFiles = mutableListOf<File>()
+        try {
+            notifyProgress("exportProgress", 8, "Menganalisis jalur audio & efek segmen...")
+            val sourceAudioCache = HashMap<String, Boolean>()
+            for (spec in specs) {
+                val hasOrigAudio = sourceAudioCache.getOrPut(spec.originalUri) {
+                    sourceHasAudioTrack(spec.originalUri) || spec.hasAudioHint
+                }
+                spec.sourceHasAudio = hasOrigAudio
+                val ttsFile = spec.ttsAudioPath?.let { File(it) }
+                spec.ttsExists = ttsFile != null && ttsFile.exists() && ttsFile.length() > 44L
+            }
+
+            val hasAnyAudio = specs.any { it.ttsExists || it.sourceHasAudio }
+            val needsSeparateAudioTrack = hasAnyAudio && specs.any { it.ttsExists || !it.sourceHasAudio }
+            val cacheDir = getProxyCacheDir()
+
+            val (targetW, targetH) = resolveOutputDimensions(resolution, aspectRatio)
+            val videoItems = mutableListOf<EditedMediaItem>()
+            val audioItems = mutableListOf<EditedMediaItem>()
+            var totalEffectiveMs = 0L
+
+            for (i in specs.indices) {
+                val spec = specs[i]
+                val hasNext = i < specs.size - 1
+                val effectiveDurMs =
+                    ((spec.endMs - spec.startMs) / spec.speed).toLong().coerceAtLeast(250L)
+                totalEffectiveMs += effectiveDurMs
+
+                val mediaItem = MediaItem.Builder()
+                    .setUri(parseSourceUri(spec.originalUri))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(spec.startMs)
+                            .setEndPositionMs(spec.endMs)
+                            .build()
+                    )
+                    .build()
+
+                val videoEffects = buildSegmentVideoEffects(spec, targetW, targetH, hasNext)
+
+                if (!hasAnyAudio) {
+                    // Jalur silent murni
+                    videoItems.add(
+                        EditedMediaItem.Builder(mediaItem)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), videoEffects))
+                            .build()
+                    )
+                } else if (!needsSeparateAudioTrack) {
+                    // Semua segmen memakai audio asli masing-masing + penyesuaian kecepatan audio
+                    val audioProcessors = mutableListOf<AudioProcessor>()
+                    if (abs(spec.speed - 1.0f) > 0.01f) {
+                        val speedFactor = spec.speed
+                        audioProcessors.add(SpeedChangingAudioProcessor(object : SpeedProvider {
+                            override fun getSpeed(presentationTimeUs: Long): Float = speedFactor
+                            override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                        }))
+                    }
+                    videoItems.add(
+                        EditedMediaItem.Builder(mediaItem)
+                            .setEffects(Effects(audioProcessors, videoEffects))
+                            .build()
+                    )
+                } else {
+                    // Campuran audio asli, TTS, dan/atau video bisu
+                    videoItems.add(
+                        EditedMediaItem.Builder(mediaItem)
+                            .setRemoveAudio(true)
+                            .setEffects(Effects(emptyList(), videoEffects))
+                            .build()
+                    )
+
+                    if (spec.ttsExists && spec.ttsAudioPath != null) {
+                        val paddedWav = File(cacheDir, "merge_tts_${System.currentTimeMillis()}_$i.wav")
+                        val fitted = fitWavToDuration(File(spec.ttsAudioPath), paddedWav, effectiveDurMs)
+                        val audioTarget = if (fitted) paddedWav else File(spec.ttsAudioPath)
+                        if (fitted) tempFiles.add(paddedWav)
+                        val ttsItem = MediaItem.fromUri(Uri.fromFile(audioTarget))
+                        audioItems.add(
+                            EditedMediaItem.Builder(ttsItem)
+                                .setRemoveVideo(true)
+                                .build()
+                        )
+                    } else if (spec.sourceHasAudio) {
+                        val audioProcessors = mutableListOf<AudioProcessor>()
+                        if (abs(spec.speed - 1.0f) > 0.01f) {
+                            val speedFactor = spec.speed
+                            audioProcessors.add(SpeedChangingAudioProcessor(object : SpeedProvider {
+                                override fun getSpeed(presentationTimeUs: Long): Float = speedFactor
+                                override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+                            }))
+                        }
+                        audioItems.add(
+                            EditedMediaItem.Builder(mediaItem)
+                                .setRemoveVideo(true)
+                                .setEffects(Effects(audioProcessors, emptyList()))
+                                .build()
+                        )
+                    } else {
+                        val silentWav = File(cacheDir, "merge_silent_${System.currentTimeMillis()}_$i.wav")
+                        if (createSilentWavFile(silentWav, effectiveDurMs)) {
+                            tempFiles.add(silentWav)
+                            audioItems.add(
+                                EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(silentWav)))
+                                    .setRemoveVideo(true)
+                                    .build()
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (videoItems.isEmpty()) {
+                tempFiles.forEach { if (it.exists()) it.delete() }
+                call.reject("Tidak ada item video yang dapat digabungkan.")
+                return
+            }
+
+            val sequences = mutableListOf<EditedMediaItemSequence>()
+            sequences.add(EditedMediaItemSequence(videoItems))
+            if (needsSeparateAudioTrack && audioItems.size == videoItems.size) {
+                sequences.add(EditedMediaItemSequence(audioItems))
+            }
+
+            mainHandler.post {
+                try {
+                    if (outputFile.exists()) outputFile.delete()
+                    notifyProgress(
+                        "exportProgress",
+                        15,
+                        "Menggabungkan ${specs.size} segmen Keep dari video asli..."
+                    )
+
+                    val composition = Composition.Builder(sequences).build()
+                    val transformer = Transformer.Builder(context)
+                        .addListener(object : Transformer.Listener {
+                            override fun onCompleted(
+                                composition: Composition,
+                                exportResult: ExportResult
+                            ) {
+                                stopProgressPolling()
+                                bgExecutor.execute {
+                                    tempFiles.forEach { if (it.exists()) it.delete() }
+                                    val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                                    notifyProgress("exportProgress", 100, "Ekspor gabungan selesai")
+                                    val resolvedUri: String =
+                                        publicUri ?: Uri.fromFile(outputFile).toString()
+                                    val resolvedPath: String = outputFile.absolutePath
+                                    val resolvedSize: Long = outputFile.length()
+                                    val resolvedDur: Long =
+                                        if (exportResult.durationMs > 0L) exportResult.durationMs else totalEffectiveMs
+                                    val res = JSObject().apply {
+                                        put("outputUri", resolvedUri)
+                                        put("outputPath", resolvedPath)
+                                        put("fileName", fileName)
+                                        put("sizeBytes", resolvedSize)
+                                        put("durationMs", resolvedDur)
+                                        put("modeUsed", "merged-$resolution-$aspectRatio")
+                                    }
+                                    call.resolve(res)
+                                }
+                            }
+
+                            override fun onError(
+                                composition: Composition,
+                                exportResult: ExportResult,
+                                exportException: ExportException
+                            ) {
+                                stopProgressPolling()
+                                tempFiles.forEach { if (it.exists()) it.delete() }
+                                if (outputFile.exists()) outputFile.delete()
+                                call.reject(
+                                    "Ekspor gabungan segmen Keep gagal: ${exportException.message}",
+                                    exportException
+                                )
+                            }
+                        })
+                        .build()
+
+                    activeTransformer = transformer
+                    transformer.start(composition, outputFile.absolutePath)
+                    startProgressPolling(
+                        transformer,
+                        "exportProgress",
+                        "Merender gabungan multi-video & efek..."
+                    )
+                } catch (e: Exception) {
+                    stopProgressPolling()
+                    tempFiles.forEach { if (it.exists()) it.delete() }
+                    call.reject("Gagal memulai Transformer gabungan: ${e.message}", e)
+                }
+            }
+        } catch (e: Exception) {
+            tempFiles.forEach { if (it.exists()) it.delete() }
+            call.reject("Gagal menyiapkan ekspor gabungan multi-video: ${e.message}", e)
         }
     }
 

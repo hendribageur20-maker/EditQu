@@ -12,8 +12,10 @@ import {
   StorageCheckResult,
   TextOverlay,
   TimelineClip,
+  TransitionMode,
   TtsSynthResult,
   VideoSegment,
+  ZoomMode,
 } from '../types';
 
 export interface VideoEditorPluginContract {
@@ -70,6 +72,31 @@ export interface VideoEditorPluginContract {
       endMs: number;
     }>;
     aspectRatio: AspectRatioId;
+    fastCopy: boolean;
+  }): Promise<{
+    outputUri: string;
+    outputPath: string;
+    fileName: string;
+    sizeBytes: number;
+    durationMs: number;
+    modeUsed: string;
+  }>;
+  exportMergedKeepSegments(options: {
+    segments: Array<{
+      id: string;
+      title: string;
+      originalUri: string;
+      startMs: number;
+      endMs: number;
+      speed: number;
+      zoomMode: ZoomMode;
+      transitionOut: TransitionMode;
+      hasAudio: boolean;
+      ttsAudioPath?: string | null;
+    }>;
+    aspectRatio: AspectRatioId;
+    resolution: '720p' | '1080p';
+    mergeKeepSegments: boolean;
     fastCopy: boolean;
   }): Promise<{
     outputUri: string;
@@ -576,6 +603,236 @@ export async function exportKeepSegmentsFromOriginal(
         params.fastCopy && validSegments.length === 1
           ? 'browser-canvas-copy'
           : `browser-batch-${params.aspectRatio}`,
+    };
+  } catch (err) {
+    if (recorder.state !== 'inactive') recorder.stop();
+    throw err;
+  }
+}
+
+export interface MergedKeepSegmentInput {
+  id: string;
+  title: string;
+  originalUri: string;
+  startMs: number;
+  endMs: number;
+  speed: number;
+  zoomMode: ZoomMode;
+  transitionOut: TransitionMode;
+  hasAudio: boolean;
+  ttsAudioPath?: string | null;
+}
+
+export async function exportMergedKeepSegments(
+  params: {
+    segments: MergedKeepSegmentInput[];
+    aspectRatio: AspectRatioId;
+    resolution: '720p' | '1080p';
+    mergeKeepSegments: boolean;
+    fastCopy: boolean;
+  },
+  options?: {
+    onProgress?: (progress: number, message?: string) => void;
+    abortSignal?: AbortSignal;
+  }
+): Promise<OriginalSegmentExportResult> {
+  const validSegments = params.segments.filter(
+    (s) => s.originalUri.trim().length > 0 && s.endMs > s.startMs
+  );
+  if (validSegments.length === 0) {
+    throw new Error('Tidak ada segmen Keep yang valid untuk digabung dan diekspor.');
+  }
+
+  const targetSegments = params.mergeKeepSegments ? validSegments : [validSegments[0]];
+
+  if (isNativeAndroid()) {
+    let listener: PluginListenerHandle | undefined;
+    try {
+      if (options?.onProgress) {
+        listener = await VideoEditorNative.addListener('exportProgress', (ev) => {
+          options.onProgress?.(ev.progress ?? 0, ev.message);
+        });
+      }
+      const res = await VideoEditorNative.exportMergedKeepSegments({
+        segments: targetSegments.map((s) => ({
+          id: s.id,
+          title: s.title,
+          originalUri: s.originalUri,
+          startMs: Math.round(s.startMs),
+          endMs: Math.round(s.endMs),
+          speed: Number.isFinite(s.speed) ? s.speed : 1.0,
+          zoomMode: s.zoomMode,
+          transitionOut: s.transitionOut,
+          hasAudio: s.hasAudio,
+          ttsAudioPath:
+            s.ttsAudioPath && !s.ttsAudioPath.startsWith('browser-tts://')
+              ? s.ttsAudioPath
+              : null,
+        })),
+        aspectRatio: params.aspectRatio,
+        resolution: params.resolution,
+        mergeKeepSegments: params.mergeKeepSegments,
+        fastCopy: params.fastCopy,
+      });
+      return {
+        ...res,
+        playableUrl: Capacitor.convertFileSrc(res.outputPath),
+      };
+    } finally {
+      if (listener) {
+        await listener.remove();
+      }
+    }
+  }
+
+  // Fallback Browser Preview: multi-video + speed + zoomMode + transitionOut
+  const uniqueUris = Array.from(new Set(targetSegments.map((s) => s.originalUri)));
+  const videoMap = new Map<string, HTMLVideoElement>();
+
+  options?.onProgress?.(5, 'Memuat video asli sumber untuk penggabungan...');
+  for (const uri of uniqueUris) {
+    const vid = document.createElement('video');
+    vid.src = uri;
+    vid.muted = true;
+    vid.playsInline = true;
+    await new Promise<void>((resolve, reject) => {
+      vid.onloadeddata = () => resolve();
+      vid.onerror = () => reject(new Error(`Gagal memuat video sumber: ${uri}`));
+    });
+    videoMap.set(uri, vid);
+  }
+
+  const targetDims = resolveDimensions(params.resolution, params.aspectRatio);
+  const canvas = document.createElement('canvas');
+  canvas.width = targetDims.width;
+  canvas.height = targetDims.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context tidak tersedia.');
+  }
+
+  const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9'
+    : 'video/webm';
+  const stream = canvas.captureStream(30);
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: params.resolution === '1080p' ? 5_200_000 : 2_800_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const done = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    recorder.onerror = () => reject(new Error('MediaRecorder gagal merekam gabungan video.'));
+  });
+
+  recorder.start(200);
+  const stepSec = 1 / 24;
+  const effectiveDurationMs = targetSegments.reduce(
+    (acc, s) => acc + Math.round((s.endMs - s.startMs) / Math.max(0.25, s.speed || 1)),
+    0
+  );
+  const totalFramesAll = Math.max(
+    1,
+    targetSegments.reduce((acc, s) => {
+      const effSec = (s.endMs - s.startMs) / 1000 / Math.max(0.25, s.speed || 1);
+      return acc + Math.max(1, Math.round(effSec / stepSec));
+    }, 0)
+  );
+  let renderedFrames = 0;
+
+  try {
+    for (let idx = 0; idx < targetSegments.length; idx++) {
+      const seg = targetSegments[idx];
+      const video = videoMap.get(seg.originalUri)!;
+      const srcW = video.videoWidth || 1280;
+      const srcH = video.videoHeight || 720;
+      const speed = Math.max(0.25, Math.min(4.0, seg.speed || 1));
+      const startSec = seg.startMs / 1000;
+      const endSec = seg.endMs / 1000;
+      const effSec = Math.max(0.2, (endSec - startSec) / speed);
+      const segFrames = Math.max(1, Math.round(effSec / stepSec));
+      const hasNext = idx < targetSegments.length - 1;
+
+      for (let f = 0; f < segFrames; f++) {
+        if (options?.abortSignal?.aborted) {
+          recorder.stop();
+          throw new Error('Ekspor gabungan dibatalkan.');
+        }
+
+        const localProgress = segFrames > 1 ? f / (segFrames - 1) : 1;
+        const targetTime = Math.min(endSec, startSec + f * stepSec * speed);
+        video.currentTime = targetTime;
+
+        await new Promise<void>((resolve) => {
+          const onSeeked = () => {
+            video.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          video.addEventListener('seeked', onSeeked);
+          setTimeout(() => {
+            video.removeEventListener('seeked', onSeeked);
+            resolve();
+          }, 85);
+        });
+
+        let scale = 1;
+        if (seg.zoomMode === 'zoom_in') {
+          scale = 1 + 0.22 * localProgress;
+        } else if (seg.zoomMode === 'zoom_out') {
+          scale = 1.22 - 0.22 * localProgress;
+        } else if (seg.zoomMode === 'focus_center') {
+          scale = 1.25;
+        }
+
+        const exitThreshold = 0.82;
+        const exitProgress =
+          hasNext && localProgress > exitThreshold
+            ? Math.min(1, (localProgress - exitThreshold) / (1 - exitThreshold))
+            : 0;
+
+        ctx.save();
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        if (seg.transitionOut === 'fade' && exitProgress > 0) {
+          ctx.globalAlpha = Math.max(0, 1 - exitProgress);
+        } else if (seg.transitionOut === 'slide' && exitProgress > 0) {
+          ctx.translate(-canvas.width * exitProgress, 0);
+        }
+
+        drawCoverImage(ctx, video, srcW, srcH, canvas.width, canvas.height, scale);
+        ctx.restore();
+
+        renderedFrames++;
+        const pct = Math.min(98, Math.round((renderedFrames / totalFramesAll) * 100));
+        options?.onProgress?.(
+          pct,
+          `Merender segmen ${idx + 1}/${targetSegments.length}: ${seg.title} (${speed}x)...`
+        );
+        await new Promise((r) => setTimeout(r, 35));
+      }
+    }
+
+    recorder.stop();
+    const blob = await done;
+    options?.onProgress?.(100, 'Ekspor gabungan selesai');
+
+    const fileName = `VideoQu_Final_${params.resolution}_${Date.now()}.webm`;
+    const blobUrl = URL.createObjectURL(blob);
+
+    return {
+      outputUri: blobUrl,
+      outputPath: fileName,
+      playableUrl: blobUrl,
+      fileName,
+      sizeBytes: blob.size,
+      durationMs: effectiveDurationMs,
+      modeUsed: `browser-merge-${params.resolution}-${params.aspectRatio}`,
     };
   } catch (err) {
     if (recorder.state !== 'inactive') recorder.stop();

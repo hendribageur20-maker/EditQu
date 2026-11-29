@@ -17,15 +17,28 @@ import { TEXT_STYLE_PRESETS } from '../../services/aiService';
 import { formatBytes, formatTimecode } from '../../services/videoEngine';
 import {
   AiClipRecommendation,
+  ClipSource,
   ProxyPrepareResult,
   TextStylePresetId,
   TranscriptItem,
+  TransitionMode,
   VideoSegment,
   WorkMode,
+  ZoomMode,
 } from '../../types';
+import { MultiVideoPanel } from './MultiVideoPanel';
 
 interface SegmentAiPanelProps {
   proxyData: ProxyPrepareResult | null;
+  clipSources: ClipSource[];
+  clipsOrder: string[];
+  activeClipId: string | null;
+  isPreparingProxy: boolean;
+  onAddVideoClip: () => void;
+  onSelectClip: (clipId: string) => void;
+  onMoveClip: (clipId: string, direction: 'up' | 'down') => void;
+  onRemoveClip: (clipId: string) => void;
+  onAddSegmentForClip: (clipId: string) => void;
   workMode: WorkMode;
   onChangeWorkMode: (mode: WorkMode) => void;
   segments: VideoSegment[];
@@ -58,6 +71,21 @@ interface SegmentAiPanelProps {
   onSynthesizeTts: (segmentId: string, text: string) => void;
 }
 
+const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+const ZOOM_OPTIONS: Array<{ id: ZoomMode; label: string }> = [
+  { id: 'none', label: 'Normal' },
+  { id: 'zoom_in', label: 'Zoom In' },
+  { id: 'zoom_out', label: 'Zoom Out' },
+  { id: 'focus_center', label: 'Fokus Tengah' },
+];
+
+const TRANSITION_OPTIONS: Array<{ id: TransitionMode; label: string }> = [
+  { id: 'cut', label: 'Cut Langsung' },
+  { id: 'fade', label: 'Fade Out' },
+  { id: 'slide', label: 'Slide Keluar' },
+];
+
 const WORK_MODES: Array<{ id: WorkMode; label: string; desc: string }> = [
   { id: 'ai_shorts', label: 'Rekomendasi Shorts AI', desc: 'AI pilih momen & hook' },
   { id: 'manual_cut_keep', label: 'Cut & Keep Manual', desc: 'Kontrol penuh tiap potongan' },
@@ -66,6 +94,15 @@ const WORK_MODES: Array<{ id: WorkMode; label: string; desc: string }> = [
 
 export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
   proxyData,
+  clipSources,
+  clipsOrder,
+  activeClipId,
+  isPreparingProxy,
+  onAddVideoClip,
+  onSelectClip,
+  onMoveClip,
+  onRemoveClip,
+  onAddSegmentForClip,
   workMode,
   onChangeWorkMode,
   segments,
@@ -97,9 +134,12 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
   onStopTts,
   onSynthesizeTts,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'segments' | 'ai' | 'tts'>('segments');
+  const [activeSubTab, setActiveSubTab] = useState<'multi' | 'segments' | 'ai' | 'tts'>('segments');
   const selectedSegment = segments.find((s) => s.id === selectedSegmentId) || null;
-  const maxDurationMs = proxyData?.durationMs || 15000;
+  const selectedClipSource = selectedSegment
+    ? clipSources.find((c) => c.id === selectedSegment.clipSourceId) || null
+    : null;
+  const maxDurationMs = selectedClipSource?.durationMs || proxyData?.durationMs || 15000;
 
   return (
     <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-4">
@@ -148,12 +188,23 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
         </div>
       )}
 
-      {/* Sub-Navigation Tabs: Segmen | AI & Transkrip | Narasi & TTS */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
+      {/* Sub-Navigation Tabs: Multi-Video | Segmen & Efek | AI & Transkrip | Narasi & TTS */}
+      <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('multi')}
+          className={`min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-medium cursor-pointer transition-colors ${
+            activeSubTab === 'multi'
+              ? 'bg-zinc-800 text-amber-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Multi-Video ({clipSources.length})
+        </button>
         <button
           type="button"
           onClick={() => setActiveSubTab('segments')}
-          className={`min-h-[40px] rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+          className={`min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-medium cursor-pointer transition-colors ${
             activeSubTab === 'segments'
               ? 'bg-zinc-800 text-amber-400'
               : 'text-zinc-400 hover:text-zinc-200'
@@ -164,28 +215,44 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
         <button
           type="button"
           onClick={() => setActiveSubTab('ai')}
-          className={`min-h-[40px] rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+          className={`min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-medium cursor-pointer transition-colors ${
             activeSubTab === 'ai'
               ? 'bg-zinc-800 text-amber-400'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          AI & Transkrip
+          AI
         </button>
         <button
           type="button"
           onClick={() => setActiveSubTab('tts')}
-          className={`min-h-[40px] rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+          className={`min-h-[40px] px-1 rounded-lg text-[11px] sm:text-xs font-medium cursor-pointer transition-colors ${
             activeSubTab === 'tts'
               ? 'bg-zinc-800 text-amber-400'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          Narasi & TTS
+          TTS
         </button>
       </div>
 
-      {/* TAB 1: MANAJEMEN SEGMEN (KEEP / DISCARD) */}
+      {/* TAB 0: MULTI-VIDEO */}
+      {activeSubTab === 'multi' && (
+        <MultiVideoPanel
+          clipSources={clipSources}
+          clipsOrder={clipsOrder}
+          activeClipId={activeClipId}
+          segments={segments}
+          isPreparingProxy={isPreparingProxy}
+          onAddVideoClip={onAddVideoClip}
+          onSelectClip={onSelectClip}
+          onMoveClip={onMoveClip}
+          onRemoveClip={onRemoveClip}
+          onAddSegmentForClip={onAddSegmentForClip}
+        />
+      )}
+
+      {/* TAB 1: MANAJEMEN SEGMEN & EFEK (KEEP / DISCARD) */}
       {activeSubTab === 'segments' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -212,6 +279,14 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
               {segments.map((seg, index) => {
                 const isSelected = seg.id === selectedSegmentId;
                 const isKeep = seg.decision === 'keep';
+                const sourceClip = clipSources.find((c) => c.id === seg.clipSourceId);
+                const effSec =
+                  (seg.endMs - seg.startMs) / 1000 / Math.max(0.25, seg.speed || 1);
+                const zoomLabel =
+                  ZOOM_OPTIONS.find((z) => z.id === seg.zoomMode)?.label || 'Normal';
+                const transLabel =
+                  TRANSITION_OPTIONS.find((t) => t.id === seg.transitionOut)?.label || 'Cut';
+
                 return (
                   <div
                     key={seg.id}
@@ -227,11 +302,25 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
                         <span className="text-xs font-semibold text-white truncate">
                           {index + 1}. {seg.title}
                         </span>
+                        {sourceClip && clipSources.length > 1 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300 truncate max-w-[110px]">
+                            {sourceClip.label}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[11px] font-timecode text-zinc-400 tabular-nums mt-0.5">
-                        {formatTimecode(seg.startMs / 1000)} – {formatTimecode(seg.endMs / 1000)} ·{' '}
-                        {((seg.endMs - seg.startMs) / 1000).toFixed(1)}d
-                        {seg.ttsAudioPath ? ' · TTS Siap' : ''}
+                      <div className="text-[11px] font-timecode text-zinc-400 tabular-nums mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span>
+                          {formatTimecode(seg.startMs / 1000)} – {formatTimecode(seg.endMs / 1000)} (
+                          {effSec.toFixed(1)}d)
+                        </span>
+                        <span className="text-amber-400">{seg.speed}x</span>
+                        {seg.zoomMode !== 'none' && (
+                          <span className="text-sky-300">{zoomLabel}</span>
+                        )}
+                        {seg.transitionOut !== 'cut' && (
+                          <span className="text-violet-300">{transLabel}</span>
+                        )}
+                        {seg.ttsAudioPath && <span className="text-emerald-400">TTS Siap</span>}
                       </div>
                     </div>
 
@@ -391,8 +480,89 @@ export const SegmentAiPanel: React.FC<SegmentAiPanelProps> = ({
                 />
               </div>
 
+              {/* Efek Segmen: Speed, Zoom, Transisi Keluar */}
+              <div className="pt-2 border-t border-zinc-800/80 space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-zinc-400">Kecepatan Segmen (Speed)</span>
+                    <span className="font-timecode text-amber-400 font-semibold tabular-nums">
+                      {selectedSegment.speed}x
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-6 gap-1">
+                    {SPEED_OPTIONS.map((spd) => {
+                      const active = Math.abs(selectedSegment.speed - spd) < 0.01;
+                      return (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() => onUpdateSegment(selectedSegment.id, { speed: spd })}
+                          className={`min-h-[34px] rounded-lg text-[11px] font-timecode font-semibold border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-zinc-800 border-amber-500 text-amber-400'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          {spd}x
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-zinc-400">Efek Zoom Kamera</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {ZOOM_OPTIONS.map((z) => {
+                      const active = selectedSegment.zoomMode === z.id;
+                      return (
+                        <button
+                          key={z.id}
+                          type="button"
+                          onClick={() => onUpdateSegment(selectedSegment.id, { zoomMode: z.id })}
+                          className={`min-h-[36px] px-2 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-zinc-800 border-amber-500 text-amber-400'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          {z.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] text-zinc-400">
+                    Transisi Keluar ke Segmen Berikutnya
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {TRANSITION_OPTIONS.map((tr) => {
+                      const active = selectedSegment.transitionOut === tr.id;
+                      return (
+                        <button
+                          key={tr.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateSegment(selectedSegment.id, { transitionOut: tr.id })
+                          }
+                          className={`min-h-[36px] px-2 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-zinc-800 border-amber-500 text-amber-400'
+                              : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                          }`}
+                        >
+                          {tr.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               {/* Preset Warna Teks */}
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 pt-2 border-t border-zinc-800/80">
                 <span className="block text-[11px] text-zinc-400">Preset Warna & Gaya Teks</span>
                 <div className="grid grid-cols-3 gap-1.5">
                   {TEXT_STYLE_PRESETS.map((preset) => {
