@@ -4,6 +4,59 @@ export type AspectRatioId = '16:9' | '9:16' | '1:1' | '4:5';
 
 export type EditorTab = 'proxy' | 'timeline' | 'media' | 'teks' | 'filter';
 
+export type WorkMode = 'ai_shorts' | 'manual_cut_keep' | 'hybrid';
+
+export type SegmentDecision = 'keep' | 'discard';
+
+export type TextStylePresetId = 'high_contrast_box' | 'keyword_highlight' | 'clean_minimal';
+
+export interface VideoSegment {
+  id: string;
+  title: string;
+  startMs: number;
+  endMs: number;
+  decision: SegmentDecision;
+  subtitleText: string;
+  narrationDraft: string;
+  titleSuggestions: string[];
+  textStylePreset: TextStylePresetId;
+  ttsAudioPath?: string | null;
+  ttsPlayableUrl?: string | null;
+}
+
+export interface TranscriptItem {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface AiClipRecommendation {
+  id: string;
+  titleHook: string;
+  summary: string;
+  startMs: number;
+  endMs: number;
+  narrationDraft: string;
+  subtitleText: string;
+  titleSuggestions: string[];
+}
+
+export interface AiAnalysisResult {
+  transcript: TranscriptItem[];
+  recommendedClips: AiClipRecommendation[];
+  titleOptions: string[];
+  textStylePreset: TextStylePresetId;
+  warning?: string;
+}
+
+export interface TtsSynthResult {
+  audioFilePath: string | null;
+  playableUrl: string | null;
+  fileName: string;
+  sizeBytes: number;
+  isBrowserSimulated?: boolean;
+}
+
 export interface MediaAsset {
   id: string;
   name: string;
@@ -31,9 +84,9 @@ export interface TimelineClip {
   volume: number;
   muted: boolean;
   filter: VideoFilterId;
-  brightness: number; // -0.5 to 0.5
-  contrast: number;   // -0.5 to 0.5
-  saturation: number; // -0.5 to 0.5
+  brightness: number;
+  contrast: number;
+  saturation: number;
 }
 
 export interface TextOverlay {
@@ -41,9 +94,9 @@ export interface TextOverlay {
   text: string;
   startSec: number;
   endSec: number;
-  xPercent: number; // 10 to 90
-  yPercent: number; // 10 to 90
-  fontSize: number; // 18 to 56
+  xPercent: number;
+  yPercent: number;
+  fontSize: number;
   color: string;
   hasBackdrop: boolean;
 }

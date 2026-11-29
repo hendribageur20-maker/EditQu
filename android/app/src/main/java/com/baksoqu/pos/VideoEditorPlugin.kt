@@ -10,12 +10,15 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.result.ActivityResult
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
@@ -44,6 +47,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
@@ -54,6 +60,11 @@ class VideoEditorPlugin : Plugin() {
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private var activeTransformer: Transformer? = null
     private var progressRunnable: Runnable? = null
+
+    private var ttsEngine: TextToSpeech? = null
+    private var isTtsReady = false
+    private val pendingTtsTasks = mutableListOf<(TextToSpeech) -> Unit>()
+    private val pendingSynthCallbacks = ConcurrentHashMap<String, Pair<PluginCall, File>>()
 
     private fun getProxyCacheDir(): File {
         val dir = File(context.cacheDir, "videoqu_proxies")
@@ -1055,6 +1066,359 @@ class VideoEditorPlugin : Plugin() {
             val scaledH = (((safeH.toFloat() / safeW.toFloat()) * targetW).toInt() / 2) * 2
             Pair(targetW.coerceAtLeast(16), scaledH.coerceAtLeast(16))
         }
+    }
+
+    private fun ensureTtsReady(onReady: (TextToSpeech) -> Unit, onError: (String) -> Unit) {
+        mainHandler.post {
+            val current = ttsEngine
+            if (current != null && isTtsReady) {
+                onReady(current)
+                return@post
+            }
+
+            pendingTtsTasks.add(onReady)
+            if (ttsEngine != null) {
+                return@post
+            }
+
+            lateinit var createdTts: TextToSpeech
+            createdTts = TextToSpeech(context) { status ->
+                mainHandler.post {
+                    if (status == TextToSpeech.SUCCESS) {
+                        val idLocale = Locale("id", "ID")
+                        val langRes = createdTts.setLanguage(idLocale)
+                        if (langRes == TextToSpeech.LANG_MISSING_DATA ||
+                            langRes == TextToSpeech.LANG_NOT_SUPPORTED
+                        ) {
+                            createdTts.setLanguage(Locale.getDefault())
+                        }
+                        createdTts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                val data = JSObject().apply {
+                                    put("status", "speaking")
+                                    put("utteranceId", utteranceId ?: "")
+                                }
+                                notifyListeners("ttsState", data)
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                val data = JSObject().apply {
+                                    put("status", "done")
+                                    put("utteranceId", utteranceId ?: "")
+                                }
+                                notifyListeners("ttsState", data)
+
+                                if (utteranceId != null) {
+                                    val pending = pendingSynthCallbacks.remove(utteranceId)
+                                    if (pending != null) {
+                                        val (synthCall, outFile) = pending
+                                        val filePath: String = outFile.absolutePath
+                                        val fileName: String = outFile.name
+                                        val fileSize: Long = outFile.length()
+                                        val res = JSObject().apply {
+                                            put("audioFilePath", filePath)
+                                            put("fileName", fileName)
+                                            put("sizeBytes", fileSize)
+                                        }
+                                        synthCall.resolve(res)
+                                    }
+                                }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                handleTtsError(utteranceId, -1)
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                handleTtsError(utteranceId, errorCode)
+                            }
+                        })
+                        isTtsReady = true
+                        val tasks = pendingTtsTasks.toList()
+                        pendingTtsTasks.clear()
+                        tasks.forEach { it(createdTts) }
+                    } else {
+                        isTtsReady = false
+                        ttsEngine = null
+                        pendingTtsTasks.clear()
+                        onError("Mesin Android TextToSpeech gagal diinisialisasi (status=$status).")
+                    }
+                }
+            }
+            ttsEngine = createdTts
+        }
+    }
+
+    private fun handleTtsError(utteranceId: String?, errorCode: Int) {
+        val data = JSObject().apply {
+            put("status", "error")
+            put("utteranceId", utteranceId ?: "")
+            put("errorCode", errorCode)
+        }
+        notifyListeners("ttsState", data)
+
+        if (utteranceId != null) {
+            val pending = pendingSynthCallbacks.remove(utteranceId)
+            if (pending != null) {
+                val (synthCall, outFile) = pending
+                if (outFile.exists()) outFile.delete()
+                synthCall.reject("Gagal membuat file audio TTS (kode=$errorCode).")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun speakNarration(call: PluginCall) {
+        val text = call.getString("text")?.trim() ?: ""
+        if (text.isEmpty()) {
+            call.reject("Teks narasi tidak boleh kosong.")
+            return
+        }
+        val rate = (call.getDouble("rate")?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+        val pitch = (call.getDouble("pitch")?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+
+        ensureTtsReady(
+            onReady = { tts ->
+                tts.setSpeechRate(rate)
+                tts.setPitch(pitch)
+                val utteranceId = "speak-${UUID.randomUUID()}"
+                val speakCode = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                if (speakCode == TextToSpeech.SUCCESS) {
+                    val res = JSObject().apply {
+                        put("started", true)
+                        put("utteranceId", utteranceId)
+                    }
+                    call.resolve(res)
+                } else {
+                    call.reject("Gagal memutar suara TTS (kode=$speakCode).")
+                }
+            },
+            onError = { msg -> call.reject(msg) }
+        )
+    }
+
+    @PluginMethod
+    fun stopNarration(call: PluginCall) {
+        mainHandler.post {
+            try {
+                ttsEngine?.stop()
+                val data = JSObject().apply {
+                    put("status", "stopped")
+                    put("utteranceId", "")
+                }
+                notifyListeners("ttsState", data)
+                call.resolve()
+            } catch (e: Exception) {
+                call.reject("Gagal menghentikan TTS: ${e.message}", e)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun synthesizeNarrationToFile(call: PluginCall) {
+        val text = call.getString("text")?.trim() ?: ""
+        if (text.isEmpty()) {
+            call.reject("Teks narasi tidak boleh kosong untuk dibuat audio.")
+            return
+        }
+        val rate = (call.getDouble("rate")?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+        val pitch = (call.getDouble("pitch")?.toFloat() ?: 1.0f).coerceIn(0.5f, 2.0f)
+
+        val cacheDir = getProxyCacheDir()
+        val fileName = "tts_narration_${System.currentTimeMillis()}.wav"
+        val outFile = File(cacheDir, fileName)
+
+        ensureTtsReady(
+            onReady = { tts ->
+                tts.setSpeechRate(rate)
+                tts.setPitch(pitch)
+                val utteranceId = "synth-${UUID.randomUUID()}"
+                pendingSynthCallbacks[utteranceId] = Pair(call, outFile)
+                val params = Bundle()
+                val resCode = tts.synthesizeToFile(text, params, outFile, utteranceId)
+                if (resCode != TextToSpeech.SUCCESS) {
+                    pendingSynthCallbacks.remove(utteranceId)
+                    call.reject("Gagal memulai sintesis file audio TTS (kode=$resCode).")
+                }
+            },
+            onError = { msg -> call.reject(msg) }
+        )
+    }
+
+    @PluginMethod
+    fun exportKeepSegmentsFromOriginal(call: PluginCall) {
+        val originalUri = call.getString("originalUri")
+        val segmentsArray = call.getArray("segments")
+        val aspectRatio = call.getString("aspectRatio") ?: "9:16"
+        val fastCopy = call.getBoolean("fastCopy") ?: false
+
+        if (originalUri.isNullOrBlank()) {
+            call.reject("originalUri wajib diisi untuk ekspor segmen.")
+            return
+        }
+        if (segmentsArray == null || segmentsArray.length() == 0) {
+            call.reject("Tidak ada segmen berstatus Keep untuk diekspor.")
+            return
+        }
+
+        val exportsDir = getExportsDir()
+        val fileName = "VideoQu_KeepBatch_${System.currentTimeMillis()}.mp4"
+        val outputFile = File(exportsDir, fileName)
+
+        // Jika hanya 1 segmen dan fastCopy aktif, gunakan fastCopySegmentWithMuxer
+        if (fastCopy && segmentsArray.length() == 1) {
+            val seg = segmentsArray.getJSONObject(0)
+            val startMs = seg.optLong("startMs", 0L).coerceAtLeast(0L)
+            val endMs = seg.optLong("endMs", 0L)
+            if (endMs > startMs) {
+                bgExecutor.execute {
+                    notifyProgress("exportProgress", 20, "Memotong cepat segmen Keep dari video asli...")
+                    val ok = fastCopySegmentWithMuxer(originalUri, startMs, endMs, outputFile)
+                    if (ok && outputFile.exists() && outputFile.length() > 0L) {
+                        val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                        notifyProgress("exportProgress", 100, "Ekspor batch selesai")
+                        val resolvedUri: String = publicUri ?: Uri.fromFile(outputFile).toString()
+                        val resolvedPath: String = outputFile.absolutePath
+                        val resolvedSize: Long = outputFile.length()
+                        val resolvedDur: Long = endMs - startMs
+                        val res = JSObject().apply {
+                            put("outputUri", resolvedUri)
+                            put("outputPath", resolvedPath)
+                            put("fileName", fileName)
+                            put("sizeBytes", resolvedSize)
+                            put("durationMs", resolvedDur)
+                            put("modeUsed", "fast-copy")
+                        }
+                        call.resolve(res)
+                        return@execute
+                    }
+                    mainHandler.post {
+                        runBatchMedia3Export(call, originalUri, segmentsArray, aspectRatio, outputFile, fileName)
+                    }
+                }
+                return
+            }
+        }
+
+        mainHandler.post {
+            runBatchMedia3Export(call, originalUri, segmentsArray, aspectRatio, outputFile, fileName)
+        }
+    }
+
+    private fun runBatchMedia3Export(
+        call: PluginCall,
+        originalUri: String,
+        segmentsArray: JSArray,
+        aspectRatio: String,
+        outputFile: File,
+        fileName: String
+    ) {
+        try {
+            if (outputFile.exists()) outputFile.delete()
+            notifyProgress("exportProgress", 10, "Menyiapkan ekspor batch dari video asli...")
+
+            val sourceUri = parseSourceUri(originalUri)
+            val (targetW, targetH) = resolveOutputDimensions("1080p", aspectRatio)
+            val presentation = Presentation.createForWidthAndHeight(
+                targetW,
+                targetH,
+                Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )
+
+            val editedItems = mutableListOf<EditedMediaItem>()
+            var totalPlannedDurationMs = 0L
+
+            for (i in 0 until segmentsArray.length()) {
+                val seg = segmentsArray.getJSONObject(i)
+                val startMs = seg.optLong("startMs", 0L).coerceAtLeast(0L)
+                val endMs = seg.optLong("endMs", 0L)
+                if (endMs <= startMs) continue
+
+                totalPlannedDurationMs += (endMs - startMs)
+                val mediaItem = MediaItem.Builder()
+                    .setUri(sourceUri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(startMs)
+                            .setEndPositionMs(endMs)
+                            .build()
+                    )
+                    .build()
+
+                val editedItem = EditedMediaItem.Builder(mediaItem)
+                    .setEffects(Effects(emptyList(), listOf(presentation)))
+                    .build()
+
+                editedItems.add(editedItem)
+            }
+
+            if (editedItems.isEmpty()) {
+                call.reject("Tidak ada rentang segmen Keep yang valid.")
+                return
+            }
+
+            val sequence = EditedMediaItemSequence(editedItems)
+            val composition = Composition.Builder(listOf(sequence)).build()
+
+            val transformer = Transformer.Builder(context)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        stopProgressPolling()
+                        bgExecutor.execute {
+                            val publicUri = copyToGalleryMediaStore(outputFile, fileName)
+                            notifyProgress("exportProgress", 100, "Ekspor batch selesai")
+                            val resolvedUri: String = publicUri ?: Uri.fromFile(outputFile).toString()
+                            val resolvedPath: String = outputFile.absolutePath
+                            val resolvedSize: Long = outputFile.length()
+                            val resolvedDur: Long =
+                                if (exportResult.durationMs > 0L) exportResult.durationMs else totalPlannedDurationMs
+                            val res = JSObject().apply {
+                                put("outputUri", resolvedUri)
+                                put("outputPath", resolvedPath)
+                                put("fileName", fileName)
+                                put("sizeBytes", resolvedSize)
+                                put("durationMs", resolvedDur)
+                                put("modeUsed", "batch-reencode-$aspectRatio")
+                            }
+                            call.resolve(res)
+                        }
+                    }
+
+                    override fun onError(
+                        composition: Composition,
+                        exportResult: ExportResult,
+                        exportException: ExportException
+                    ) {
+                        stopProgressPolling()
+                        if (outputFile.exists()) outputFile.delete()
+                        call.reject(
+                            "Ekspor batch segmen Keep gagal: ${exportException.message}",
+                            exportException
+                        )
+                    }
+                })
+                .build()
+
+            activeTransformer = transformer
+            transformer.start(composition, outputFile.absolutePath)
+            startProgressPolling(transformer, "exportProgress", "Merender segmen Keep dari video asli...")
+        } catch (e: Exception) {
+            stopProgressPolling()
+            call.reject("Gagal memulai ekspor batch segmen Keep: ${e.message}", e)
+        }
+    }
+
+    override fun handleOnDestroy() {
+        stopProgressPolling()
+        try {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
+        } catch (_: Exception) {
+        }
+        ttsEngine = null
+        isTtsReady = false
+        super.handleOnDestroy()
     }
 
     private fun resolveOutputDimensions(resolution: String, aspectRatio: String): Pair<Int, Int> {

@@ -12,6 +12,8 @@ import {
   StorageCheckResult,
   TextOverlay,
   TimelineClip,
+  TtsSynthResult,
+  VideoSegment,
 } from '../types';
 
 export interface VideoEditorPluginContract {
@@ -59,7 +61,40 @@ export interface VideoEditorPluginContract {
     durationMs: number;
     modeUsed: string;
   }>;
+  exportKeepSegmentsFromOriginal(options: {
+    originalUri: string;
+    segments: Array<{
+      id: string;
+      title: string;
+      startMs: number;
+      endMs: number;
+    }>;
+    aspectRatio: AspectRatioId;
+    fastCopy: boolean;
+  }): Promise<{
+    outputUri: string;
+    outputPath: string;
+    fileName: string;
+    sizeBytes: number;
+    durationMs: number;
+    modeUsed: string;
+  }>;
   cleanupProxies(options: { proxyPaths: string[] }): Promise<CleanupProxiesResult>;
+  speakNarration(options: {
+    text: string;
+    rate?: number;
+    pitch?: number;
+  }): Promise<{ started: boolean; utteranceId: string }>;
+  stopNarration(): Promise<void>;
+  synthesizeNarrationToFile(options: {
+    text: string;
+    rate?: number;
+    pitch?: number;
+  }): Promise<{
+    audioFilePath: string;
+    fileName: string;
+    sizeBytes: number;
+  }>;
   exportVideo(options: {
     clips: Array<{
       uri: string;
@@ -81,8 +116,8 @@ export interface VideoEditorPluginContract {
   }>;
   cancelExport(): Promise<void>;
   addListener(
-    eventName: 'exportProgress' | 'proxyProgress',
-    listenerFunc: (data: { progress: number; message?: string }) => void
+    eventName: 'exportProgress' | 'proxyProgress' | 'ttsState',
+    listenerFunc: (data: { progress?: number; message?: string; status?: string }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -198,7 +233,6 @@ export async function checkAvailableStorage(): Promise<StorageCheckResult> {
     return VideoEditorNative.checkAvailableStorage();
   }
 
-  // Fallback browser storage estimate via StorageManager API
   if (navigator.storage && typeof navigator.storage.estimate === 'function') {
     const estimate = await navigator.storage.estimate();
     const quota = estimate.quota || 2 * 1024 * 1024 * 1024;
@@ -245,7 +279,7 @@ export async function prepareProxyAndAudio(
     try {
       if (options?.onProgress) {
         listener = await VideoEditorNative.addListener('proxyProgress', (ev) => {
-          options.onProgress?.(ev.progress, ev.message);
+          options.onProgress?.(ev.progress ?? 0, ev.message);
         });
       }
       const res = await VideoEditorNative.prepareProxyAndAudio({ uriOrPath });
@@ -271,7 +305,6 @@ export async function prepareProxyAndAudio(
     }
   }
 
-  // Fallback Browser Preview: analisis file video asli & buat URL preview lokal
   const file = options?.browserFile;
   if (!file) {
     throw new Error('Di mode browser preview, pilih file video melalui tombol Pilih Video.');
@@ -294,7 +327,6 @@ export async function prepareProxyAndAudio(
       const width = video.videoWidth || 1280;
       const height = video.videoHeight || 720;
 
-      // Deteksi track audio di browser
       const vidAny = video as HTMLVideoElement & {
         mozHasAudio?: boolean;
         webkitAudioDecodedByteCount?: number;
@@ -316,16 +348,22 @@ export async function prepareProxyAndAudio(
   });
 
   options?.onProgress?.(100, 'Preview siap (mode browser)');
-  const proxyH = meta.width >= meta.height ? Math.min(480, meta.height) : Math.round((Math.min(480, meta.width) * meta.height) / meta.width);
-  const proxyW = meta.width >= meta.height ? Math.round((proxyH * meta.width) / meta.height) : Math.min(480, meta.width);
+  const proxyH =
+    meta.width >= meta.height
+      ? Math.min(480, meta.height)
+      : Math.round((Math.min(480, meta.width) * meta.height) / meta.width);
+  const proxyW =
+    meta.width >= meta.height
+      ? Math.round((proxyH * meta.width) / meta.height)
+      : Math.min(480, meta.width);
 
   return {
     originalUri: objectUrl,
     displayName: file.name,
     proxyFilePath: objectUrl,
     proxyPlayableUrl: objectUrl,
-    audioFilePath: meta.hasAudio ? `browser-audio://${file.name}.m4a` : null,
-    audioPlayableUrl: null,
+    audioFilePath: meta.hasAudio ? objectUrl : null,
+    audioPlayableUrl: meta.hasAudio ? objectUrl : null,
     hasAudio: meta.hasAudio,
     durationMs: meta.durationMs,
     width: meta.width,
@@ -349,8 +387,39 @@ export async function exportSegmentFromOriginal(
     abortSignal?: AbortSignal;
   }
 ): Promise<OriginalSegmentExportResult> {
-  if (params.endMs <= params.startMs) {
-    throw new Error('Rentang waktu tidak valid: waktu akhir harus lebih besar dari waktu awal.');
+  return exportKeepSegmentsFromOriginal(
+    {
+      originalUri: params.originalUri,
+      segments: [
+        {
+          id: 'single-cut',
+          title: 'Potongan',
+          startMs: params.startMs,
+          endMs: params.endMs,
+        },
+      ],
+      aspectRatio: params.aspectRatio,
+      fastCopy: params.fastCopy,
+    },
+    options
+  );
+}
+
+export async function exportKeepSegmentsFromOriginal(
+  params: {
+    originalUri: string;
+    segments: Array<Pick<VideoSegment, 'id' | 'title' | 'startMs' | 'endMs'>>;
+    aspectRatio: AspectRatioId;
+    fastCopy: boolean;
+  },
+  options?: {
+    onProgress?: (progress: number, message?: string) => void;
+    abortSignal?: AbortSignal;
+  }
+): Promise<OriginalSegmentExportResult> {
+  const validSegments = params.segments.filter((s) => s.endMs > s.startMs);
+  if (validSegments.length === 0) {
+    throw new Error('Tidak ada segmen Keep dengan rentang waktu yang valid untuk diekspor.');
   }
 
   if (isNativeAndroid()) {
@@ -358,10 +427,34 @@ export async function exportSegmentFromOriginal(
     try {
       if (options?.onProgress) {
         listener = await VideoEditorNative.addListener('exportProgress', (ev) => {
-          options.onProgress?.(ev.progress, ev.message);
+          options.onProgress?.(ev.progress ?? 0, ev.message);
         });
       }
-      const res = await VideoEditorNative.exportSegmentFromOriginal(params);
+      if (validSegments.length === 1) {
+        const seg = validSegments[0];
+        const res = await VideoEditorNative.exportSegmentFromOriginal({
+          originalUri: params.originalUri,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          aspectRatio: params.aspectRatio,
+          fastCopy: params.fastCopy,
+        });
+        return {
+          ...res,
+          playableUrl: Capacitor.convertFileSrc(res.outputPath),
+        };
+      }
+      const res = await VideoEditorNative.exportKeepSegmentsFromOriginal({
+        originalUri: params.originalUri,
+        segments: validSegments.map((s) => ({
+          id: s.id,
+          title: s.title,
+          startMs: s.startMs,
+          endMs: s.endMs,
+        })),
+        aspectRatio: params.aspectRatio,
+        fastCopy: params.fastCopy,
+      });
       return {
         ...res,
         playableUrl: Capacitor.convertFileSrc(res.outputPath),
@@ -373,11 +466,7 @@ export async function exportSegmentFromOriginal(
     }
   }
 
-  // Fallback Browser Preview: potong & render ulang segmen dari sumber asli via Canvas + MediaRecorder
-  const startSec = params.startMs / 1000;
-  const endSec = params.endMs / 1000;
-  const durationSec = Math.max(0.2, endSec - startSec);
-
+  // Fallback Browser Preview: render semua segmen Keep secara berurutan dari sumber video asli
   const video = document.createElement('video');
   video.src = params.originalUri;
   video.muted = true;
@@ -390,9 +479,10 @@ export async function exportSegmentFromOriginal(
 
   const srcW = video.videoWidth || 1280;
   const srcH = video.videoHeight || 720;
-  const targetDims = params.fastCopy
-    ? { width: srcW, height: srcH }
-    : resolveDimensions('720p', params.aspectRatio);
+  const targetDims =
+    params.fastCopy && validSegments.length === 1
+      ? { width: srcW, height: srcH }
+      : resolveDimensions('720p', params.aspectRatio);
 
   const canvas = document.createElement('canvas');
   canvas.width = targetDims.width;
@@ -424,43 +514,55 @@ export async function exportSegmentFromOriginal(
 
   recorder.start(200);
   const stepSec = 1 / 24;
-  const totalFrames = Math.max(1, Math.round(durationSec / stepSec));
+  const totalDurationMs = validSegments.reduce((acc, s) => acc + (s.endMs - s.startMs), 0);
+  const totalFramesAll = Math.max(
+    1,
+    validSegments.reduce((acc, s) => acc + Math.max(1, Math.round((s.endMs - s.startMs) / 1000 / stepSec)), 0)
+  );
+  let renderedFrames = 0;
 
   try {
-    for (let f = 0; f < totalFrames; f++) {
-      if (options?.abortSignal?.aborted) {
-        recorder.stop();
-        throw new Error('Ekspor dibatalkan.');
+    for (const seg of validSegments) {
+      const startSec = seg.startMs / 1000;
+      const endSec = seg.endMs / 1000;
+      const segFrames = Math.max(1, Math.round((endSec - startSec) / stepSec));
+
+      for (let f = 0; f < segFrames; f++) {
+        if (options?.abortSignal?.aborted) {
+          recorder.stop();
+          throw new Error('Ekspor dibatalkan.');
+        }
+
+        const targetTime = Math.min(endSec, startSec + f * stepSec);
+        video.currentTime = targetTime;
+        await new Promise<void>((resolve) => {
+          const onSeeked = () => {
+            video.removeEventListener('seeked', onSeeked);
+            resolve();
+          };
+          video.addEventListener('seeked', onSeeked);
+          setTimeout(() => {
+            video.removeEventListener('seeked', onSeeked);
+            resolve();
+          }, 90);
+        });
+
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        drawCoverImage(ctx, video, srcW, srcH, canvas.width, canvas.height, 1);
+
+        renderedFrames++;
+        const pct = Math.min(98, Math.round((renderedFrames / totalFramesAll) * 100));
+        options?.onProgress?.(pct, `Merender segmen ${seg.title} dari video asli...`);
+        await new Promise((r) => setTimeout(r, 40));
       }
-
-      const targetTime = Math.min(endSec, startSec + f * stepSec);
-      video.currentTime = targetTime;
-      await new Promise<void>((resolve) => {
-        const onSeeked = () => {
-          video.removeEventListener('seeked', onSeeked);
-          resolve();
-        };
-        video.addEventListener('seeked', onSeeked);
-        setTimeout(() => {
-          video.removeEventListener('seeked', onSeeked);
-          resolve();
-        }, 90);
-      });
-
-      ctx.fillStyle = '#09090b';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      drawCoverImage(ctx, video, srcW, srcH, canvas.width, canvas.height, 1);
-
-      const pct = Math.min(98, Math.round(((f + 1) / totalFrames) * 100));
-      options?.onProgress?.(pct, 'Merender segmen dari video asli...');
-      await new Promise((r) => setTimeout(r, 40));
     }
 
     recorder.stop();
     const blob = await done;
     options?.onProgress?.(100, 'Ekspor selesai');
 
-    const fileName = `VideoQu_Cut_${Date.now()}.webm`;
+    const fileName = `VideoQu_Keep_${Date.now()}.webm`;
     const blobUrl = URL.createObjectURL(blob);
 
     return {
@@ -469,8 +571,11 @@ export async function exportSegmentFromOriginal(
       playableUrl: blobUrl,
       fileName,
       sizeBytes: blob.size,
-      durationMs: params.endMs - params.startMs,
-      modeUsed: params.fastCopy ? 'browser-canvas-copy' : `browser-reencode-${params.aspectRatio}`,
+      durationMs: totalDurationMs,
+      modeUsed:
+        params.fastCopy && validSegments.length === 1
+          ? 'browser-canvas-copy'
+          : `browser-batch-${params.aspectRatio}`,
     };
   } catch (err) {
     if (recorder.state !== 'inactive') recorder.stop();
@@ -491,6 +596,76 @@ export async function cleanupProxies(proxyPaths: string[]): Promise<CleanupProxi
     }
   }
   return { deletedCount, freedBytes: 0 };
+}
+
+export async function speakNarration(
+  text: string,
+  rate = 1.0,
+  pitch = 1.0
+): Promise<{ started: boolean; utteranceId: string }> {
+  const clean = text.trim();
+  if (!clean) {
+    throw new Error('Teks narasi tidak boleh kosong.');
+  }
+
+  if (isNativeAndroid()) {
+    return VideoEditorNative.speakNarration({ text: clean, rate, pitch });
+  }
+
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = 'id-ID';
+    utterance.rate = Math.min(2, Math.max(0.5, rate));
+    utterance.pitch = Math.min(2, Math.max(0.5, pitch));
+    window.speechSynthesis.speak(utterance);
+    return { started: true, utteranceId: `web-tts-${Date.now()}` };
+  }
+
+  throw new Error('Text-to-Speech tidak tersedia di browser ini.');
+}
+
+export async function stopNarration(): Promise<void> {
+  if (isNativeAndroid()) {
+    await VideoEditorNative.stopNarration();
+    return;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+export async function synthesizeNarrationToFile(
+  text: string,
+  rate = 1.0,
+  pitch = 1.0
+): Promise<TtsSynthResult> {
+  const clean = text.trim();
+  if (!clean) {
+    throw new Error('Teks narasi tidak boleh kosong.');
+  }
+
+  if (isNativeAndroid()) {
+    const res = await VideoEditorNative.synthesizeNarrationToFile({ text: clean, rate, pitch });
+    return {
+      audioFilePath: res.audioFilePath,
+      playableUrl: Capacitor.convertFileSrc(res.audioFilePath),
+      fileName: res.fileName,
+      sizeBytes: res.sizeBytes,
+      isBrowserSimulated: false,
+    };
+  }
+
+  // Di browser preview, Web SpeechSynthesis tidak menghasilkan file WAV langsung.
+  // Kita jalankan preview suara langsung agar user bisa mendengar hasil narasi sebelum di APK.
+  await speakNarration(clean, rate, pitch);
+  return {
+    audioFilePath: null,
+    playableUrl: null,
+    fileName: `tts_preview_${Date.now()}.wav`,
+    sizeBytes: 0,
+    isBrowserSimulated: true,
+  };
 }
 
 export async function probeBrowserVideo(file: File): Promise<MediaAsset> {
@@ -645,7 +820,7 @@ export async function exportTimelineVideo(
     let listenerHandle: PluginListenerHandle | undefined;
     try {
       listenerHandle = await VideoEditorNative.addListener('exportProgress', (data) => {
-        onProgress(data.progress);
+        onProgress(data.progress ?? 0);
       });
       const outputFileName = `VideoQu_${Date.now()}.mp4`;
       const res = await VideoEditorNative.exportVideo({
