@@ -1,4 +1,4 @@
-name: Build Android APK (VideoQu 1.0)
+name: Build & Release Android APK (VideoQu)
 
 on:
   push:
@@ -10,31 +10,46 @@ permissions:
 
 jobs:
   build:
-    name: Build & Package Android APK
+    name: Build, Version & Release APK
     runs-on: ubuntu-latest
 
     steps:
       - name: 1. Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: 2. Setup Node.js (v22 LTS)
+      - name: 2. Tentukan Auto Version
+        id: ver
+        run: |
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          TAG_NAME="v${VERSION_NAME}"
+          APK_NAME="VideoQu-${TAG_NAME}.apk"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Auto Version: ${TAG_NAME} (versionCode=${VERSION_CODE})"
+
+      - name: 3. Setup Node.js (v22 LTS)
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: 3. Set up JDK 21 dengan Gradle Cache
+      - name: 4. Set up JDK 21 dengan Gradle Cache
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
           cache: gradle
 
-      - name: 4. Setup Android SDK Tools & Licenses
+      - name: 5. Setup Android SDK Tools & Licenses
         uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-35 build-tools;35.0.0'
 
-      - name: 5. Prepare environment and debug keystore
+      - name: 6. Prepare environment and debug keystore
         run: |
           if [ ! -f .env ]; then
             cp .env.example .env 2>/dev/null || touch .env
@@ -48,12 +63,12 @@ jobs:
             cp debug.keystore ~/.android/debug.keystore 2>/dev/null || true
           fi
 
-      - name: 6. Install Dependencies & Build Web App
+      - name: 7. Install Dependencies & Build Web App
         run: |
           npm install --legacy-peer-deps
           npm run build
 
-      - name: 7. Inisialisasi & Sinkronisasi Platform Android
+      - name: 8. Inisialisasi & Sinkronisasi Platform Android
         run: |
           if [ ! -f "android/gradlew" ]; then
             echo "Membuat platform android native via Capacitor..."
@@ -64,12 +79,14 @@ jobs:
           npx cap sync android
           chmod +x android/gradlew
 
-      - name: 8. Build APK with Gradle
+      - name: 9. Build APK with Gradle (Auto Version)
         run: |
           cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace -x test -x lint
+          ./gradlew assembleDebug --no-daemon --stacktrace -x test -x lint \
+            -PversionCode=${{ steps.ver.outputs.version_code }} \
+            -PversionName=${{ steps.ver.outputs.version_name }}
 
-      - name: 9. Siapkan File APK
+      - name: 10. Siapkan File APK
         run: |
           mkdir -p output-apk
           APK_FILE=""
@@ -79,12 +96,13 @@ jobs:
             APK_FILE=$(find android/app/build/outputs/apk -type f -name "*.apk" 2>/dev/null | head -n 1)
           fi
 
+          APK_OUT="output-apk/${{ steps.ver.outputs.apk_name }}"
           if [ -n "$APK_FILE" ] && [ -f "$APK_FILE" ]; then
-            cp "$APK_FILE" output-apk/VideoQu-1.0.apk
+            cp "$APK_FILE" "$APK_OUT"
             echo "========================================="
-            echo "✅ APK Berhasil dibuat: output-apk/VideoQu-1.0.apk"
-            ls -lh output-apk/VideoQu-1.0.apk
-            sha256sum output-apk/VideoQu-1.0.apk
+            echo "✅ APK Berhasil dibuat: $APK_OUT"
+            ls -lh "$APK_OUT"
+            sha256sum "$APK_OUT"
             echo "========================================="
           else
             echo "❌ ERROR: File APK tidak ditemukan di build outputs!"
@@ -92,9 +110,23 @@ jobs:
             exit 1
           fi
 
-      - name: 10. Upload APK Artifact
+      - name: 11. Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VideoQu-1.0-APK
-          path: output-apk/VideoQu-1.0.apk
+          name: VideoQu-${{ steps.ver.outputs.tag_name }}-APK
+          path: output-apk/${{ steps.ver.outputs.apk_name }}
           retention-days: 30
+
+      - name: 12. Auto GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag_name }}"
+          APK_PATH="output-apk/${{ steps.ver.outputs.apk_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --title "VideoQu ${TAG}" \
+              --generate-notes
+          fi

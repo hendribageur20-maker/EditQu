@@ -3,6 +3,7 @@ package com.baksoqu.pos
 import android.app.Activity
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Matrix
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -145,6 +146,27 @@ class VideoEditorPlugin : Plugin() {
             put("platform", "android")
         }
         call.resolve(result)
+    }
+
+    @PluginMethod
+    fun setOrientationMode(call: PluginCall) {
+        val mode = call.getString("mode") ?: "sensor"
+        mainHandler.post {
+            val act = activity
+            if (act == null) {
+                call.reject("Activity tidak tersedia.")
+                return@post
+            }
+            act.requestedOrientation = when (mode) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            }
+            val res = JSObject().apply {
+                put("mode", mode)
+            }
+            call.resolve(res)
+        }
     }
 
     @PluginMethod

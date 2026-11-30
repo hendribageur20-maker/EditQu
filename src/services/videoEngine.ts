@@ -25,6 +25,9 @@ export interface VideoEditorPluginContract {
     hardwareAccelerated: boolean;
     platform: string;
   }>;
+  setOrientationMode(options: { mode: 'sensor' | 'portrait' | 'landscape' }): Promise<{
+    mode: string;
+  }>;
   checkAvailableStorage(): Promise<StorageCheckResult>;
   pickVideo(): Promise<{
     uri: string;
@@ -253,6 +256,14 @@ export async function detectEngineStatus(): Promise<EngineStatus> {
     engineLabel: 'Browser Preview (Bridge Kotlin Siap di APK)',
     hardwareAccelerated: false,
   };
+}
+
+export async function setOrientationMode(
+  mode: 'sensor' | 'portrait' | 'landscape'
+): Promise<void> {
+  if (isNativeAndroid()) {
+    await VideoEditorNative.setOrientationMode({ mode });
+  }
 }
 
 export async function checkAvailableStorage(): Promise<StorageCheckResult> {
