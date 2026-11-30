@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRightFromLine,
   ArrowRightLeft,
   ArrowUpFromLine,
   Check,
@@ -23,7 +22,6 @@ import {
   Scissors,
   SlidersHorizontal,
   Square,
-  SunMedium,
   Trash2,
   Type,
   Volume2,
@@ -66,17 +64,18 @@ const ASPECT_RATIOS: AspectRatioId[] = ['9:16', '16:9', '1:1', '4:5'];
 const DOCK_TOOLS: Array<{
   id: Exclude<StudioToolId, 'storage'>;
   label: string;
+  shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'clips', label: 'Multi-Video', icon: Layers },
-  { id: 'trim', label: 'Segmen & Potong', icon: Scissors },
-  { id: 'speed', label: 'Speed', icon: Gauge },
-  { id: 'zoom', label: 'Zoom', icon: ZoomIn },
-  { id: 'transition', label: 'Transisi', icon: ArrowRightLeft },
-  { id: 'text', label: 'Teks & Warna', icon: Type },
-  { id: 'ai', label: 'AI & Transkrip', icon: Wand2 },
-  { id: 'tts', label: 'Narasi TTS', icon: Volume2 },
-  { id: 'export_cfg', label: 'Setelan Ekspor', icon: SlidersHorizontal },
+  { id: 'clips', label: 'Multi-Video', shortLabel: 'Klip', icon: Layers },
+  { id: 'trim', label: 'Segmen & Potong', shortLabel: 'Potong', icon: Scissors },
+  { id: 'speed', label: 'Kecepatan', shortLabel: 'Laju', icon: Gauge },
+  { id: 'zoom', label: 'Zoom', shortLabel: 'Zoom', icon: ZoomIn },
+  { id: 'transition', label: 'Transisi', shortLabel: 'Transisi', icon: ArrowRightLeft },
+  { id: 'text', label: 'Teks & Warna', shortLabel: 'Teks', icon: Type },
+  { id: 'ai', label: 'AI & Transkrip', shortLabel: 'AI', icon: Wand2 },
+  { id: 'tts', label: 'Narasi TTS', shortLabel: 'Suara', icon: Volume2 },
+  { id: 'export_cfg', label: 'Setelan Ekspor', shortLabel: 'Setel', icon: SlidersHorizontal },
 ];
 
 function useIsLandscape(): boolean {
@@ -935,8 +934,8 @@ export const UnifiedStudioWorkspace: React.FC = () => {
         }}
       />
 
-      {/* Minimal 100% Pure Icon Top Bar */}
-      <header className="h-12 px-2.5 bg-zinc-950 border-b border-zinc-800/80 flex items-center justify-between gap-2 shrink-0 z-20">
+      {/* Compact Top Bar with Short Badges */}
+      <header className="h-13 px-2 bg-zinc-950 border-b border-zinc-800/80 flex items-center justify-between gap-1.5 shrink-0 z-20">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -947,22 +946,30 @@ export const UnifiedStudioWorkspace: React.FC = () => {
                 ? `${storageInfo.availableMb} MB tersisa`
                 : 'Cek ruang penyimpanan'
             }
-            className={`relative w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer ${
+            className={`relative min-w-[46px] h-11 px-1.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
               activeTool === 'storage'
                 ? 'bg-zinc-800 border-amber-500 text-amber-400'
                 : 'bg-zinc-900 border-zinc-800 text-zinc-300'
             }`}
           >
-            <HardDrive className="w-4 h-4" />
-            <span
-              className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
-                storageInfo
-                  ? storageInfo.sufficientForEditing
-                    ? 'bg-emerald-400'
-                    : 'bg-rose-400'
-                  : 'bg-zinc-600'
-              }`}
-            />
+            <div className="flex items-center gap-1">
+              <HardDrive
+                className={`w-3.5 h-3.5 ${
+                  storageInfo
+                    ? storageInfo.sufficientForEditing
+                      ? 'text-emerald-400'
+                      : 'text-rose-400'
+                    : 'text-zinc-400'
+                }`}
+              />
+            </div>
+            <span className="font-timecode text-[9px] leading-none tabular-nums">
+              {storageInfo
+                ? storageInfo.availableMb >= 1024
+                  ? `${(storageInfo.availableMb / 1024).toFixed(1)}G`
+                  : `${storageInfo.availableMb}M`
+                : 'Ruang'}
+            </span>
           </button>
 
           <button
@@ -971,13 +978,14 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             disabled={isPreparingProxy}
             aria-label="Tambah video asli"
             title="Pilih atau tambah video"
-            className="w-10 h-10 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 flex items-center justify-center text-amber-400 cursor-pointer"
+            className="min-w-[46px] h-11 px-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 text-amber-400 cursor-pointer whitespace-nowrap"
           >
             {isPreparingProxy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <FolderPlus className="w-4 h-4" />
+              <FolderPlus className="w-3.5 h-3.5" />
             )}
+            <span className="text-[9px] font-medium leading-none text-zinc-200">+Video</span>
           </button>
         </div>
 
@@ -987,9 +995,12 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             onClick={handleCycleAspectRatio}
             aria-label={`Ubah rasio layar (${finalExportConfig.aspectRatio})`}
             title={`Rasio: ${finalExportConfig.aspectRatio}`}
-            className="w-10 h-10 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer"
+            className="min-w-[44px] h-11 px-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 flex flex-col items-center justify-center gap-0.5 text-zinc-200 cursor-pointer whitespace-nowrap"
           >
-            <RatioIcon className="w-4 h-4" />
+            <RatioIcon className="w-3.5 h-3.5" />
+            <span className="font-timecode text-[9px] leading-none text-zinc-300">
+              {finalExportConfig.aspectRatio}
+            </span>
           </button>
 
           <button
@@ -997,13 +1008,20 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             onClick={handleCycleOrientationPref}
             aria-label={`Orientasi (${orientationPref})`}
             title={`Rotasi layar: ${orientationPref}`}
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer ${
+            className={`min-w-[44px] h-11 px-1.5 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
               orientationPref === 'sensor'
                 ? 'bg-zinc-900 border-zinc-800 text-zinc-200'
                 : 'bg-zinc-800 border-amber-500 text-amber-400'
             }`}
           >
-            <RotateCw className="w-4 h-4" />
+            <RotateCw className="w-3.5 h-3.5" />
+            <span className="text-[9px] font-medium leading-none">
+              {orientationPref === 'sensor'
+                ? 'Auto'
+                : orientationPref === 'portrait'
+                ? 'Tegak'
+                : 'Miring'}
+            </span>
           </button>
 
           <button
@@ -1012,9 +1030,10 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             disabled={isPreparingProxy || isExporting}
             aria-label="Bersihkan cache"
             title="Bersihkan proxy & cache TTS"
-            className="w-10 h-10 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 flex items-center justify-center text-rose-400 cursor-pointer"
+            className="min-w-[44px] h-11 px-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 flex flex-col items-center justify-center gap-0.5 text-rose-400 cursor-pointer whitespace-nowrap"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="text-[9px] font-medium leading-none text-zinc-300">Bersih</span>
           </button>
 
           <button
@@ -1023,13 +1042,16 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             disabled={orderedKeepSegments.length === 0 || isExporting}
             aria-label="Ekspor video akhir"
             title="Ekspor gabungan video asli"
-            className="w-11 h-10 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 flex items-center justify-center cursor-pointer"
+            className="relative min-w-[50px] h-11 px-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap"
           >
             {isExporting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <ArrowUpFromLine className="w-4 h-4" />
+              <ArrowUpFromLine className="w-3.5 h-3.5" />
             )}
+            <span className="text-[9px] font-bold leading-none">
+              {orderedKeepSegments.length > 0 ? `Ekspor(${orderedKeepSegments.length})` : 'Ekspor'}
+            </span>
           </button>
         </div>
       </header>
@@ -1080,14 +1102,17 @@ export const UnifiedStudioWorkspace: React.FC = () => {
                 onClick={handlePickVideo}
                 disabled={isPreparingProxy}
                 aria-label="Pilih video untuk mulai mengedit"
-                className="w-24 h-24 rounded-3xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 flex flex-col items-center justify-center gap-2 text-amber-400 cursor-pointer"
+                className="px-5 py-4 rounded-3xl bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-800 flex flex-col items-center justify-center gap-2 text-amber-400 cursor-pointer"
               >
                 {isPreparingProxy ? (
                   <Loader2 className="w-8 h-8 animate-spin" />
                 ) : (
                   <>
-                    <Film className="w-7 h-7 text-zinc-400" />
-                    <Plus className="w-5 h-5 text-amber-400" />
+                    <div className="flex items-center gap-1.5">
+                      <Film className="w-6 h-6 text-zinc-400" />
+                      <Plus className="w-5 h-5 text-amber-400" />
+                    </div>
+                    <span className="text-xs font-semibold text-zinc-200">Pilih Video</span>
                   </>
                 )}
               </button>
@@ -1208,7 +1233,7 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             </span>
           </div>
 
-          {/* Compact Segment Chip Strip (Pure icons + numeric index) */}
+          {/* Compact Segment Chip Strip with Mini Badges */}
           <div className="h-12 px-2 bg-zinc-950 border-t border-zinc-900 flex items-center gap-1.5 overflow-x-auto shrink-0">
             <button
               type="button"
@@ -1216,9 +1241,10 @@ export const UnifiedStudioWorkspace: React.FC = () => {
               onClick={handleAddSegmentAtPlayhead}
               aria-label="Tambah segmen"
               title="Tambah segmen di playhead"
-              className="w-9 h-9 rounded-lg bg-zinc-900 border border-zinc-800 disabled:opacity-30 flex items-center justify-center text-amber-400 shrink-0 cursor-pointer"
+              className="h-9 px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 disabled:opacity-30 flex items-center justify-center gap-1 text-amber-400 shrink-0 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
+              <span className="text-[10px] font-semibold">Seg</span>
             </button>
 
             {segments.map((seg, idx) => {
@@ -1228,7 +1254,7 @@ export const UnifiedStudioWorkspace: React.FC = () => {
                 <div
                   key={seg.id}
                   onClick={() => handleSelectSegment(seg.id)}
-                  className={`h-9 px-2 rounded-lg border flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                  className={`h-9 px-2 rounded-lg border flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap ${
                     isSelected
                       ? 'bg-zinc-800 border-amber-500 text-white'
                       : 'bg-zinc-900 border-zinc-800 text-zinc-400'
@@ -1241,28 +1267,36 @@ export const UnifiedStudioWorkspace: React.FC = () => {
                       handleToggleDecision(seg.id);
                     }}
                     aria-label={isKeep ? 'Keep' : 'Discard'}
-                    className={`w-5 h-5 rounded flex items-center justify-center ${
+                    className={`h-5 px-1.5 rounded flex items-center gap-0.5 text-[9.5px] font-semibold ${
                       isKeep
                         ? 'bg-emerald-950 text-emerald-400'
                         : 'bg-zinc-950 text-zinc-500'
                     }`}
                   >
-                    {isKeep ? <Check className="w-3 h-3" /> : <X className="w-3 h-3" />}
+                    {isKeep ? <Check className="w-2.5 h-2.5" /> : <X className="w-2.5 h-2.5" />}
+                    <span>{idx + 1}</span>
                   </button>
 
-                  <span className="font-timecode text-xs tabular-nums">{idx + 1}</span>
-
                   {Math.abs(seg.speed - 1) > 0.01 && (
-                    <Gauge className="w-3 h-3 text-amber-400" />
+                    <span className="font-timecode text-[9.5px] text-amber-400 bg-amber-500/10 px-1 rounded">
+                      {seg.speed}x
+                    </span>
                   )}
-                  {seg.zoomMode !== 'none' && <ZoomIn className="w-3 h-3 text-sky-400" />}
-                  {seg.transitionOut === 'fade' && (
-                    <SunMedium className="w-3 h-3 text-violet-400" />
+                  {seg.zoomMode !== 'none' && (
+                    <span className="text-[9.5px] text-sky-400 bg-sky-500/10 px-1 rounded">
+                      Zoom
+                    </span>
                   )}
-                  {seg.transitionOut === 'slide' && (
-                    <ArrowRightFromLine className="w-3 h-3 text-violet-400" />
+                  {seg.transitionOut !== 'cut' && (
+                    <span className="text-[9.5px] text-violet-300 bg-violet-500/15 px-1 rounded">
+                      {seg.transitionOut === 'fade' ? 'Fade' : 'Slide'}
+                    </span>
                   )}
-                  {seg.ttsAudioPath && <Volume2 className="w-3 h-3 text-emerald-400" />}
+                  {seg.ttsAudioPath && (
+                    <span className="text-[9.5px] text-emerald-400 bg-emerald-500/10 px-1 rounded">
+                      TTS
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -1275,22 +1309,30 @@ export const UnifiedStudioWorkspace: React.FC = () => {
             className={
               isLandscape
                 ? 'w-[300px] sm:w-[340px] bg-zinc-900 border-l border-zinc-800 flex flex-col min-h-0 shrink-0'
-                : 'max-h-[38dvh] bg-zinc-900 border-t border-zinc-800 flex flex-col shrink-0'
+                : 'max-h-[40dvh] bg-zinc-900 border-t border-zinc-800 flex flex-col shrink-0'
             }
           >
             <div className="h-9 px-3 border-b border-zinc-800/80 flex items-center justify-between shrink-0">
-              <span className="text-amber-400 flex items-center">
+              <div className="flex items-center gap-2 text-amber-400 min-w-0">
                 {(() => {
                   const found = DOCK_TOOLS.find((t) => t.id === activeTool);
                   const Icon = found ? found.icon : HardDrive;
-                  return <Icon className="w-4 h-4" />;
+                  const title = found ? found.label : 'Penyimpanan';
+                  return (
+                    <>
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-semibold text-zinc-100 truncate">
+                        {title}
+                      </span>
+                    </>
+                  );
                 })()}
-              </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setActiveTool(null)}
                 aria-label="Tutup panel"
-                className="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 cursor-pointer"
+                className="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1299,18 +1341,33 @@ export const UnifiedStudioWorkspace: React.FC = () => {
           </div>
         )}
 
-        {/* 100% Pure Icon Feature Dock (Bottom horizontal in Portrait / Vertical right rail in Landscape) */}
+        {/* Feature Dock with Short Labels & Mini Badges */}
         <nav
           aria-label="Dock Fitur VideoQu"
           className={
             isLandscape
-              ? 'w-14 bg-zinc-950 border-l border-zinc-800 flex flex-col items-center py-2 gap-1.5 overflow-y-auto shrink-0'
+              ? 'w-16 bg-zinc-950 border-l border-zinc-800 flex flex-col items-center py-2 px-1 gap-1.5 overflow-y-auto shrink-0'
               : 'h-14 px-1.5 bg-zinc-950 border-t border-zinc-800 flex items-center justify-between sm:justify-center gap-1 overflow-x-auto shrink-0'
           }
         >
           {DOCK_TOOLS.map((tool) => {
             const Icon = tool.icon;
             const active = activeTool === tool.id;
+            let badgeText: string | null = null;
+            if (tool.id === 'clips' && clipSources.length > 0) {
+              badgeText = String(clipSources.length);
+            } else if (tool.id === 'trim' && orderedKeepSegments.length > 0) {
+              badgeText = String(orderedKeepSegments.length);
+            } else if (tool.id === 'speed' && selectedSegment && Math.abs(selectedSegment.speed - 1) > 0.01) {
+              badgeText = `${selectedSegment.speed}x`;
+            } else if (tool.id === 'zoom' && selectedSegment && selectedSegment.zoomMode !== 'none') {
+              badgeText = 'On';
+            } else if (tool.id === 'transition' && selectedSegment && selectedSegment.transitionOut !== 'cut') {
+              badgeText = selectedSegment.transitionOut === 'fade' ? 'Fd' : 'Sl';
+            } else if (tool.id === 'tts' && selectedSegment?.ttsAudioPath) {
+              badgeText = '✓';
+            }
+
             return (
               <button
                 key={tool.id}
@@ -1318,13 +1375,29 @@ export const UnifiedStudioWorkspace: React.FC = () => {
                 onClick={() => toggleTool(tool.id)}
                 aria-label={tool.label}
                 title={tool.label}
-                className={`min-w-[42px] min-h-[42px] w-10 h-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                className={`relative min-w-[50px] h-11 px-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                  isLandscape ? 'w-full' : ''
+                } ${
                   active
                     ? 'bg-amber-500 text-zinc-950'
                     : 'bg-zinc-900/70 hover:bg-zinc-800 text-zinc-300'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="text-[9.5px] font-medium leading-none tracking-tight">
+                  {tool.shortLabel}
+                </span>
+                {badgeText && (
+                  <span
+                    className={`absolute top-0.5 right-0.5 min-w-[15px] h-3.5 px-1 rounded font-timecode text-[8.5px] font-bold flex items-center justify-center leading-none border ${
+                      active
+                        ? 'bg-zinc-950 text-amber-400 border-zinc-800'
+                        : 'bg-amber-500 text-zinc-950 border-zinc-950'
+                    }`}
+                  >
+                    {badgeText}
+                  </span>
+                )}
               </button>
             );
           })}

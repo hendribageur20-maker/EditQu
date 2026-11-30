@@ -3,14 +3,12 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowRightFromLine,
-  ArrowRightLeft,
   ArrowUp,
   ArrowUpFromLine,
   Check,
   Focus,
   FolderPlus,
   Frame,
-  Gauge,
   GitMerge,
   HardDrive,
   Layers,
@@ -128,22 +126,24 @@ const SPEED_VALUES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 const ZOOM_MODES: Array<{
   id: ZoomMode;
   label: string;
+  shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'none', label: 'Normal', icon: Maximize2 },
-  { id: 'zoom_in', label: 'Zoom In', icon: ZoomIn },
-  { id: 'zoom_out', label: 'Zoom Out', icon: ZoomOut },
-  { id: 'focus_center', label: 'Fokus Tengah', icon: Focus },
+  { id: 'none', label: 'Normal', shortLabel: 'Normal', icon: Maximize2 },
+  { id: 'zoom_in', label: 'Zoom In', shortLabel: 'Zoom In', icon: ZoomIn },
+  { id: 'zoom_out', label: 'Zoom Out', shortLabel: 'Zoom Out', icon: ZoomOut },
+  { id: 'focus_center', label: 'Fokus Tengah', shortLabel: 'Fokus', icon: Focus },
 ];
 
 const TRANSITION_MODES: Array<{
   id: TransitionMode;
   label: string;
+  shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'cut', label: 'Cut', icon: Scissors },
-  { id: 'fade', label: 'Fade', icon: SunMedium },
-  { id: 'slide', label: 'Slide', icon: ArrowRightFromLine },
+  { id: 'cut', label: 'Cut', shortLabel: 'Cut', icon: Scissors },
+  { id: 'fade', label: 'Fade', shortLabel: 'Fade', icon: SunMedium },
+  { id: 'slide', label: 'Slide', shortLabel: 'Slide', icon: ArrowRightFromLine },
 ];
 
 const RATIO_OPTIONS: Array<{
@@ -164,37 +164,42 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <HardDrive
-              className={`w-5 h-5 ${
+              className={`w-5 h-5 shrink-0 ${
                 info?.sufficientForEditing ? 'text-emerald-400' : 'text-rose-400'
               }`}
             />
-            <span className="font-timecode text-sm font-semibold text-white tabular-nums">
-              {info ? `${info.availableMb.toLocaleString('id-ID')} MB` : '...'}
-            </span>
+            <div className="min-w-0">
+              <div className="text-[10px] text-zinc-400 leading-tight">Sisa Ruang HP</div>
+              <div className="font-timecode text-sm font-semibold text-white tabular-nums">
+                {info ? `${info.availableMb.toLocaleString('id-ID')} MB` : '...'}
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={props.onRefreshStorage}
               disabled={props.isCheckingStorage}
               aria-label="Cek ulang ruang simpan"
               title="Cek ulang ruang simpan"
-              className="min-w-[42px] min-h-[42px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 flex items-center justify-center text-zinc-200 cursor-pointer"
+              className="min-w-[44px] min-h-[42px] px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 flex items-center justify-center gap-1.5 text-zinc-200 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw
-                className={`w-4 h-4 ${props.isCheckingStorage ? 'animate-spin' : ''}`}
+                className={`w-3.5 h-3.5 ${props.isCheckingStorage ? 'animate-spin' : ''}`}
               />
+              <span className="text-[11px] font-medium">Cek</span>
             </button>
             <button
               type="button"
               onClick={props.onCleanupProxies}
               aria-label="Bersihkan cache proxy"
               title="Bersihkan cache proxy & TTS"
-              className="min-w-[42px] min-h-[42px] rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 flex items-center justify-center text-rose-300 cursor-pointer"
+              className="min-w-[44px] min-h-[42px] px-2.5 rounded-xl bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 flex items-center justify-center gap-1.5 text-rose-300 cursor-pointer whitespace-nowrap"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-medium">Bersih</span>
             </button>
           </div>
         </div>
@@ -210,8 +215,8 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
     return (
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="font-timecode text-xs text-zinc-400 tabular-nums">
-            {orderedClips.length}
+          <span className="font-timecode text-xs text-zinc-300 tabular-nums">
+            {orderedClips.length} Klip
           </span>
           <button
             type="button"
@@ -219,13 +224,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             disabled={props.isPreparingProxy}
             aria-label="Tambah video"
             title="Tambah video dari galeri"
-            className="min-w-[42px] min-h-[40px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 flex items-center justify-center cursor-pointer"
+            className="min-w-[44px] min-h-[40px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             {props.isPreparingProxy ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <FolderPlus className="w-4 h-4" />
             )}
+            <span className="text-xs font-semibold">Tambah</span>
           </button>
         </div>
 
@@ -290,9 +296,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
                     onClick={() => props.onAddSegmentForClip(clip.id)}
                     aria-label="Tambah segmen klip"
                     title="Tambah segmen untuk klip ini"
-                    className="w-8 h-8 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-amber-400 cursor-pointer"
+                    className="h-8 px-2 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center gap-1 text-amber-400 cursor-pointer whitespace-nowrap"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3 h-3" />
+                    <span className="text-[10px] font-medium">Seg</span>
                   </button>
                   <button
                     type="button"
@@ -345,20 +352,21 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
 
     return (
       <div className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => props.onToggleDecision(selectedSegment.id)}
               aria-label={isKeep ? 'Ubah ke Discard' : 'Ubah ke Keep'}
               title={isKeep ? 'Keep (ikut ekspor)' : 'Discard (dibuang)'}
-              className={`min-w-[42px] min-h-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
+              className={`min-h-[40px] px-2.5 rounded-xl border flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                 isKeep
                   ? 'bg-emerald-950/70 border-emerald-600 text-emerald-300'
                   : 'bg-zinc-950 border-zinc-700 text-zinc-400'
               }`}
             >
-              {isKeep ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
+              {isKeep ? <Check className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+              <span className="text-[11px] font-semibold">{isKeep ? 'Keep' : 'Buang'}</span>
             </button>
 
             <button
@@ -366,9 +374,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={() => props.onSplitSegment(selectedSegment.id)}
               aria-label="Pecah segmen"
               title="Pecah segmen"
-              className="min-w-[40px] min-h-[38px] rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-amber-400 cursor-pointer"
+              className="min-h-[40px] px-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-1 text-amber-400 cursor-pointer whitespace-nowrap"
             >
-              <Scissors className="w-4 h-4" />
+              <Scissors className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-medium">Pecah</span>
             </button>
 
             <button
@@ -377,9 +386,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={() => props.onMergeNextSegment(selectedSegment.id)}
               aria-label="Gabung segmen berikutnya"
               title="Gabung dengan segmen berikutnya"
-              className="min-w-[40px] min-h-[38px] rounded-xl bg-zinc-950 border border-zinc-800 disabled:opacity-30 flex items-center justify-center text-zinc-200 cursor-pointer"
+              className="min-h-[40px] px-2.5 rounded-xl bg-zinc-950 border border-zinc-800 disabled:opacity-30 flex items-center justify-center gap-1 text-zinc-200 cursor-pointer whitespace-nowrap"
             >
-              <GitMerge className="w-4 h-4" />
+              <GitMerge className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-medium">Gabung</span>
             </button>
           </div>
 
@@ -389,16 +399,20 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             onClick={() => props.onDeleteSegment(selectedSegment.id)}
             aria-label="Hapus segmen"
             title="Hapus segmen"
-            className="min-w-[40px] min-h-[38px] rounded-xl bg-zinc-950 border border-zinc-800 disabled:opacity-30 flex items-center justify-center text-rose-400 cursor-pointer"
+            className="min-h-[40px] px-2.5 rounded-xl bg-zinc-950 border border-zinc-800 disabled:opacity-30 flex items-center justify-center gap-1 text-rose-400 cursor-pointer whitespace-nowrap"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="text-[11px] font-medium">Hapus</span>
           </button>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
-            <div className="text-[11px] font-timecode text-zinc-300 tabular-nums">
-              {formatTimecode(selectedSegment.startMs / 1000)}
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-zinc-400">Mulai</span>
+              <span className="font-timecode text-zinc-200 tabular-nums">
+                {formatTimecode(selectedSegment.startMs / 1000)}
+              </span>
             </div>
             <input
               type="range"
@@ -415,8 +429,11 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             />
           </div>
           <div className="space-y-1">
-            <div className="text-[11px] font-timecode text-zinc-300 text-right tabular-nums">
-              {formatTimecode(selectedSegment.endMs / 1000)}
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-zinc-400">Akhir</span>
+              <span className="font-timecode text-zinc-200 tabular-nums">
+                {formatTimecode(selectedSegment.endMs / 1000)}
+              </span>
             </div>
             <input
               type="range"
@@ -464,7 +481,7 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
   if (activeTool === 'zoom') {
     if (!selectedSegment) return null;
     return (
-      <div className="grid grid-cols-4 gap-2 py-1">
+      <div className="grid grid-cols-4 gap-1.5 py-1">
         {ZOOM_MODES.map((z) => {
           const Icon = z.icon;
           const active = selectedSegment.zoomMode === z.id;
@@ -475,13 +492,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={() => props.onUpdateSegment(selectedSegment.id, { zoomMode: z.id })}
               aria-label={z.label}
               title={z.label}
-              className={`min-h-[46px] rounded-xl border flex items-center justify-center cursor-pointer ${
+              className={`min-h-[50px] px-1.5 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-amber-500 border-amber-400 text-zinc-950'
                   : 'bg-zinc-950 border-zinc-800 text-zinc-300'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="text-[10px] font-semibold leading-none">{z.shortLabel}</span>
             </button>
           );
         })}
@@ -503,13 +521,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={() => props.onUpdateSegment(selectedSegment.id, { transitionOut: tr.id })}
               aria-label={tr.label}
               title={tr.label}
-              className={`min-h-[46px] rounded-xl border flex items-center justify-center cursor-pointer ${
+              className={`min-h-[50px] px-2 py-1.5 rounded-xl border flex flex-col items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-amber-500 border-amber-400 text-zinc-950'
                   : 'bg-zinc-950 border-zinc-800 text-zinc-300'
               }`}
             >
-              <Icon className="w-5 h-5" />
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="text-[10px] font-semibold leading-none">{tr.shortLabel}</span>
             </button>
           );
         })}
@@ -519,6 +538,11 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
 
   if (activeTool === 'text') {
     if (!selectedSegment) return null;
+    const presetShortNames: Record<TextStylePresetId, string> = {
+      high_contrast_box: 'Kotak',
+      keyword_highlight: 'Sorot',
+      clean_minimal: 'Polos',
+    };
     return (
       <div className="space-y-2.5">
         <input
@@ -527,7 +551,7 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
           onChange={(e) =>
             props.onUpdateSegment(selectedSegment.id, { subtitleText: e.target.value })
           }
-          placeholder="Aa..."
+          placeholder="Tulis teks atau subtitle segmen..."
           className="w-full min-h-[40px] px-3 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:border-amber-500 outline-none"
         />
         <div className="grid grid-cols-3 gap-2">
@@ -550,11 +574,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
                 }
                 aria-label={preset.label}
                 title={preset.label}
-                className={`min-h-[42px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                className={`min-h-[46px] px-2 rounded-xl border flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   active ? 'ring-2 ring-amber-400' : ''
                 } ${swatchClass}`}
               >
-                <Type className="w-4 h-4" />
+                <Type className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[11px] font-semibold">
+                  {presetShortNames[preset.id as TextStylePresetId]}
+                </span>
               </button>
             );
           })}
@@ -566,14 +593,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
   if (activeTool === 'ai') {
     return (
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          {/* Work mode pure icons */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          {/* Work mode with short names */}
           <div className="flex items-center gap-1 p-1 rounded-xl bg-zinc-950 border border-zinc-800">
             {(
               [
-                { id: 'ai_shorts', icon: Sparkles, title: 'Rekomendasi Shorts AI' },
-                { id: 'manual_cut_keep', icon: Scissors, title: 'Cut & Keep Manual' },
-                { id: 'hybrid', icon: Layers, title: 'Hybrid' },
+                { id: 'ai_shorts', label: 'Shorts', icon: Sparkles, title: 'Rekomendasi Shorts AI' },
+                { id: 'manual_cut_keep', label: 'Manual', icon: Scissors, title: 'Cut & Keep Manual' },
+                { id: 'hybrid', label: 'Hybrid', icon: Layers, title: 'Hybrid' },
               ] as const
             ).map((wm) => {
               const Icon = wm.icon;
@@ -585,11 +612,12 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
                   onClick={() => props.onChangeWorkMode(wm.id)}
                   aria-label={wm.title}
                   title={wm.title}
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer ${
+                  className={`h-9 px-2 rounded-lg flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                     active ? 'bg-zinc-800 text-amber-400' : 'text-zinc-400'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-[10px] font-semibold">{wm.label}</span>
                 </button>
               );
             })}
@@ -599,9 +627,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             {!props.hasActiveAudio && (
               <span
                 title="Video tanpa suara (Silent)"
-                className="w-9 h-9 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-zinc-500"
+                className="h-9 px-2 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center gap-1 text-zinc-400 whitespace-nowrap"
               >
-                <VolumeX className="w-4 h-4" />
+                <VolumeX className="w-3.5 h-3.5" />
+                <span className="text-[10px]">Bisu</span>
               </span>
             )}
             <button
@@ -610,13 +639,16 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={props.onRunAiAnalysis}
               aria-label="Analisis AI"
               title="Jalankan Analisis AI"
-              className="min-w-[44px] h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 flex items-center justify-center cursor-pointer"
+              className="min-w-[44px] h-9 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               {props.isAnalyzingAi ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Sparkles className="w-4 h-4" />
+                <Sparkles className="w-3.5 h-3.5" />
               )}
+              <span className="text-[11px] font-semibold">
+                {props.isAnalyzingAi ? 'Proses' : 'Analisis'}
+              </span>
             </button>
             {props.aiRecommendations.length > 0 && (
               <button
@@ -624,9 +656,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
                 onClick={props.onApplyAllRecommendations}
                 aria-label="Terapkan semua rekomendasi AI"
                 title="Terapkan semua rekomendasi AI ke segmen"
-                className="w-9 h-9 rounded-xl bg-zinc-800 border border-zinc-700 text-amber-400 flex items-center justify-center cursor-pointer"
+                className="h-9 px-2.5 rounded-xl bg-zinc-800 border border-zinc-700 text-amber-400 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <Wand2 className="w-4 h-4" />
+                <Wand2 className="w-3.5 h-3.5" />
+                <span className="text-[10px] font-semibold">Semua</span>
               </button>
             )}
           </div>
@@ -643,9 +676,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={props.onUseSafeTemplate}
               aria-label="Gunakan template aman"
               title="Template segmen offline"
-              className="w-9 h-9 rounded-lg bg-zinc-900 border border-zinc-700 flex items-center justify-center text-amber-400 shrink-0 cursor-pointer"
+              className="h-9 px-2.5 rounded-lg bg-zinc-900 border border-zinc-700 flex items-center justify-center gap-1 text-amber-400 shrink-0 cursor-pointer whitespace-nowrap"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="text-[10px] font-semibold">Template</span>
             </button>
           </div>
         )}
@@ -668,9 +702,10 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
                   onClick={() => props.onApplyRecommendation(rec)}
                   aria-label="Terapkan klip"
                   title="Terapkan ke segmen"
-                  className="w-9 h-9 rounded-lg bg-amber-500 text-zinc-950 flex items-center justify-center shrink-0 cursor-pointer"
+                  className="h-9 px-2.5 rounded-lg bg-amber-500 text-zinc-950 flex items-center justify-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
                 >
-                  <Check className="w-4 h-4" />
+                  <Check className="w-3.5 h-3.5" />
+                  <span className="text-[10px] font-semibold">Pakai</span>
                 </button>
               </div>
             ))}
@@ -708,13 +743,13 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
           onChange={(e) =>
             props.onUpdateSegment(selectedSegment.id, { narrationDraft: e.target.value })
           }
-          placeholder="TTS..."
+          placeholder="Tulis teks narasi TTS untuk segmen ini..."
           className="w-full p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white focus:border-amber-500 outline-none resize-none"
         />
 
         <div className="grid grid-cols-2 gap-3 items-center">
-          <div className="flex items-center gap-2">
-            <Gauge className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-zinc-400 shrink-0">Laju</span>
             <input
               type="range"
               min={0.6}
@@ -724,12 +759,12 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onChange={(e) => props.onChangeTtsRate(Number(e.target.value))}
               className="w-full accent-amber-500 cursor-pointer"
             />
-            <span className="font-timecode text-[10px] text-zinc-300 tabular-nums">
+            <span className="font-timecode text-[10px] text-zinc-300 tabular-nums shrink-0">
               {props.ttsRate.toFixed(1)}
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <ArrowRightLeft className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] text-zinc-400 shrink-0">Nada</span>
             <input
               type="range"
               min={0.7}
@@ -739,7 +774,7 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onChange={(e) => props.onChangeTtsPitch(Number(e.target.value))}
               className="w-full accent-amber-500 cursor-pointer"
             />
-            <span className="font-timecode text-[10px] text-zinc-300 tabular-nums">
+            <span className="font-timecode text-[10px] text-zinc-300 tabular-nums shrink-0">
               {props.ttsPitch.toFixed(1)}
             </span>
           </div>
@@ -752,18 +787,20 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             onClick={() => props.onSpeakTts(selectedSegment.narrationDraft)}
             aria-label="Uji suara TTS"
             title="Putar suara TTS"
-            className="min-h-[42px] rounded-xl bg-zinc-800 disabled:opacity-40 text-amber-400 flex items-center justify-center cursor-pointer"
+            className="min-h-[42px] px-2 rounded-xl bg-zinc-800 disabled:opacity-40 text-amber-400 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Volume2 className="w-4 h-4" />
+            <Volume2 className="w-4 h-4 shrink-0" />
+            <span className="text-[11px] font-semibold">Uji</span>
           </button>
           <button
             type="button"
             onClick={props.onStopTts}
             aria-label="Hentikan TTS"
             title="Hentikan suara"
-            className="min-h-[42px] rounded-xl bg-zinc-950 border border-zinc-800 text-rose-400 flex items-center justify-center cursor-pointer"
+            className="min-h-[42px] px-2 rounded-xl bg-zinc-950 border border-zinc-800 text-rose-400 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <Square className="w-4 h-4" />
+            <Square className="w-3.5 h-3.5 shrink-0" />
+            <span className="text-[11px] font-semibold">Stop</span>
           </button>
           <button
             type="button"
@@ -773,13 +810,16 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             }
             aria-label="Buat file audio TTS"
             title="Simpan audio TTS untuk ekspor"
-            className="min-h-[42px] rounded-xl bg-amber-500 disabled:opacity-40 text-zinc-950 flex items-center justify-center cursor-pointer"
+            className="min-h-[42px] px-2 rounded-xl bg-amber-500 disabled:opacity-40 text-zinc-950 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             {props.isSynthesizingTts ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             ) : (
-              <Wand2 className="w-4 h-4" />
+              <Wand2 className="w-4 h-4 shrink-0" />
             )}
+            <span className="text-[11px] font-semibold">
+              {selectedSegment.ttsAudioPath ? 'Perbarui' : 'Simpan'}
+            </span>
           </button>
         </div>
 
@@ -804,7 +844,7 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
               onClick={() => props.onChangeExportConfig({ aspectRatio: r.id })}
               aria-label={`Rasio ${r.id}`}
               title={r.id}
-              className={`min-h-[42px] rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              className={`min-h-[44px] rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-zinc-800 border-amber-500 text-amber-400'
                   : 'bg-zinc-950 border-zinc-800 text-zinc-400'
@@ -823,7 +863,7 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
             key={resOpt}
             type="button"
             onClick={() => props.onChangeExportConfig({ resolution: resOpt })}
-            className={`min-h-[40px] rounded-xl border font-timecode text-xs font-semibold cursor-pointer ${
+            className={`min-h-[42px] rounded-xl border font-timecode text-xs font-semibold cursor-pointer whitespace-nowrap ${
               props.finalExportConfig.resolution === resOpt
                 ? 'bg-zinc-800 border-amber-500 text-amber-400'
                 : 'bg-zinc-950 border-zinc-800 text-zinc-400'
@@ -842,13 +882,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
           }
           aria-label="Gabung semua segmen Keep"
           title="Gabung semua segmen Keep menjadi 1 file"
-          className={`min-h-[40px] rounded-xl border flex items-center justify-center cursor-pointer ${
+          className={`min-h-[42px] px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
             props.finalExportConfig.mergeKeepSegments
               ? 'bg-zinc-800 border-amber-500 text-amber-400'
               : 'bg-zinc-950 border-zinc-800 text-zinc-500'
           }`}
         >
-          <Layers className="w-4 h-4" />
+          <Layers className="w-3.5 h-3.5" />
+          <span className="text-[9.5px] font-medium leading-none">Gabung</span>
         </button>
 
         <button
@@ -860,19 +901,20 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
           }
           aria-label="Fast Copy"
           title="Potong cepat tanpa re-encode (jika 1 segmen tanpa efek)"
-          className={`min-h-[40px] rounded-xl border flex items-center justify-center cursor-pointer ${
+          className={`min-h-[42px] px-1 rounded-xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer whitespace-nowrap ${
             props.finalExportConfig.fastCopy
               ? 'bg-zinc-800 border-amber-500 text-amber-400'
               : 'bg-zinc-950 border-zinc-800 text-zinc-500'
           }`}
         >
-          <Zap className="w-4 h-4" />
+          <Zap className="w-3.5 h-3.5" />
+          <span className="text-[9.5px] font-medium leading-none">Cepat</span>
         </button>
       </div>
 
       <div className="flex items-center justify-between gap-2">
         <span className="font-timecode text-xs text-zinc-400 tabular-nums">
-          {props.keepCount} · {props.totalKeepDurationSec.toFixed(1)}s
+          {props.keepCount} segmen · {props.totalKeepDurationSec.toFixed(1)}s
         </span>
         <button
           type="button"
@@ -880,13 +922,14 @@ export const StudioToolSheets: React.FC<StudioToolSheetsProps> = (props) => {
           onClick={props.onExportFinal}
           aria-label="Export video akhir"
           title="Ekspor gabungan dari video asli"
-          className="min-w-[56px] min-h-[42px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 flex items-center justify-center cursor-pointer"
+          className="min-w-[64px] min-h-[42px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
         >
           {props.isExporting ? (
             <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
             <ArrowUpFromLine className="w-4 h-4" />
           )}
+          <span className="text-xs font-semibold">Ekspor</span>
         </button>
       </div>
     </div>
